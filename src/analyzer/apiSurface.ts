@@ -48,7 +48,7 @@ interface ReadContext {
  * Route handlers and server actions visible in one file.
  * Methods, names, and request fields come only from syntax in that file.
  */
-export function collectApiSurface(program: unknown, lineAt: LineLookup): ApiHandlerFact[] {
+export function collectApiSurface(program: unknown, lineAt: LineLookup, mayHaveInlineActions = true): ApiHandlerFact[] {
   const root = asNode(program);
   if (!root || root.type !== 'Program' || !Array.isArray(root.body)) return [];
   const body = root.body.map(asNode).filter((node): node is AstNode => Boolean(node));
@@ -161,7 +161,7 @@ export function collectApiSurface(program: unknown, lineAt: LineLookup): ApiHand
     }
   }
 
-  if (!fileClient) {
+  if (!fileClient && mayHaveInlineActions) {
     walkActions(body, lineAt, headerFns, cookieFns, add);
   }
 

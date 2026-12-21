@@ -14,6 +14,7 @@ export class ImportResolver {
   private readonly workspacePackages: WorkspacePackage[];
   private readonly packagesByName: Map<string, WorkspacePackage>;
   private readonly packageExports = new Map<string, boolean>();
+  private readonly owners = new Map<string, WorkspacePackage | null>();
 
   constructor(private readonly projectRoot: string, workspacePackages: WorkspacePackage[] = []) {
     this.workspacePackages = [...workspacePackages].sort((a, b) => b.directory.length - a.directory.length);
@@ -28,14 +29,24 @@ export class ImportResolver {
   }
 
   sharedPackage(file: string): WorkspacePackage | undefined {
-    const owner = this.workspacePackages.find((pkg) => isWithin(pkg.directory, file));
+    const owner = this.ownerOf(file);
     return owner && owner.directory !== this.projectRoot && !owner.isNextApp && owner.relativePath !== '.' ? owner : undefined;
   }
 
   isAppSource(file: string): boolean {
     if (!isWithin(this.projectRoot, file)) return false;
-    const owner = this.workspacePackages.find((pkg) => isWithin(pkg.directory, file));
+    const owner = this.ownerOf(file);
     return !owner || owner.directory === this.projectRoot;
+  }
+
+  /** Innermost workspace package that contains the file. Packages are sorted deepest first. */
+  private ownerOf(file: string): WorkspacePackage | undefined {
+    if (!this.workspacePackages.length) return undefined;
+    const cached = this.owners.get(file);
+    if (cached !== undefined) return cached ?? undefined;
+    const owner = this.workspacePackages.find((pkg) => isWithin(pkg.directory, file));
+    this.owners.set(file, owner ?? null);
+    return owner;
   }
 
   resolve(fromFile: string, specifier: string): string | null {
@@ -97,7 +108,14 @@ export class ImportResolver {
   }
 }
 
+const UNNORMALIZED = /(?:^|\/)\.{1,2}(?:\/|$)|\/\//;
+
 export function isWithin(directory: string, file: string): boolean {
+  // Fast path for the common case: two normalized absolute POSIX paths.
+  if (path.sep === '/' && directory.startsWith('/') && file.startsWith('/') && !UNNORMALIZED.test(directory) && !UNNORMALIZED.test(file)) {
+    const base = directory.length > 1 && directory.endsWith('/') ? directory.slice(0, -1) : directory;
+    return file === base || base === '/' || file.startsWith(`${base}/`);
+  }
   const relative = path.relative(directory, file);
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
