@@ -30,7 +30,7 @@
   "author": "Nandeeswaran",
   "repository": {
     "type": "git",
-    "url": "https://origin.cursor.com/nandeesh-m/nextdevtool.git"
+    "url": "git+https://github.com/ktesting-cloud/nextdevtool.git"
   },
   "engines": {
     "node": ">=22.12.0"
