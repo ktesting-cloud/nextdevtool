@@ -1,7 +1,6 @@
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import type { LiveMcpSnapshot, ProjectSnapshot } from '../types.js';
-import { summarizeLayout } from '../ui/format.js';
-import { type SectionId } from '../ui/sections.js';
+import { sectionCount, type SectionId } from '../ui/sections.js';
 import { Sidebar } from './components/Sidebar';
 import { ApiPanel } from './panels/ApiPanel';
 import { AssetsPanel } from './panels/AssetsPanel';
@@ -19,42 +18,6 @@ import { PackagesPanel } from './panels/PackagesPanel';
 import { PagesPanel } from './panels/PagesPanel';
 import { RoutesPanel } from './panels/RoutesPanel';
 import { createProjectSnapshot } from './snapshot';
-
-function sectionCount(snapshot: ProjectSnapshot, id: SectionId, live: LiveMcpSnapshot | null): number | undefined {
-  switch (id) {
-    case 'overview':
-      return undefined;
-    case 'routes':
-      return snapshot.routes.length;
-    case 'pages':
-      return snapshot.routes.length;
-    case 'layout':
-      return summarizeLayout(snapshot.appLayoutTree).total;
-    case 'components':
-      return snapshot.components.length;
-    case 'component-graph':
-      return snapshot.componentGraph.nodes.length;
-    case 'hooks':
-      return snapshot.hooks.length;
-    case 'data-fetching':
-      return snapshot.dataFetching.calls.length + (snapshot.dataFetching.cacheFunctions?.length ?? 0);
-    case 'network':
-      return snapshot.network.calls.length;
-    case 'api':
-      return snapshot.apiEndpoints.length;
-    case 'middleware':
-      return snapshot.middleware.summary.total;
-    case 'packages':
-      return new Set([...snapshot.packages.map((pkg) => pkg.name), ...(snapshot.workspace?.sharedPackages ?? [])]).size;
-    case 'assets':
-      return snapshot.assets.summary.totalFiles + (snapshot.assets.appMetadata?.length ?? 0);
-    case 'env':
-      return snapshot.envVariables.length;
-    case 'live':
-      if (!live) return undefined;
-      return live.routes.appRouter.length + live.routes.pagesRouter.length;
-  }
-}
 
 export function App() {
   const { snapshot, loading, error, live, logs } = createProjectSnapshot();

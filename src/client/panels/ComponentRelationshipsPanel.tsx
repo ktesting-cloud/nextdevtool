@@ -16,16 +16,22 @@ function evidenceRows(node: ComponentDependencyNode) {
     { label: 'Source importers', values: node.importedBy.map((importer) => importer.file) },
     { label: 'Hooks', values: node.hooksCalled.map((hook) => hook.name) },
     { label: 'Data calls', values: node.dataCalls.map((call) => `${formatDataCall(call)} · ${call.line}`) },
-    { label: 'Routes', values: node.renderedBy.map((route) => `${route.path} · ${route.kind} · ${route.file}`) },
+    {
+      label: 'Routes',
+      values: node.renderedBy.map((route) => `${route.path} · ${route.kind} · ${route.file}`),
+      total: node.renderedByTotal,
+    },
   ].filter((row) => row.values.length);
 }
 
-function ComponentEvidence(props: { label: string; values: string[] }) {
+function ComponentEvidence(props: { label: string; values: string[]; total?: number | undefined }) {
   const [page, setPage] = createSignal(1);
   const view = createMemo(() => componentPage(props.values, page(), 10));
   return (
     <details class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
-      <summary class="cursor-pointer font-semibold text-slate-800">{props.label} ({props.values.length})</summary>
+      <summary class="cursor-pointer font-semibold text-slate-800">
+        {props.label} ({props.total && props.total > props.values.length ? `first ${props.values.length} of ${props.total}` : props.values.length})
+      </summary>
       <ul class="my-2 space-y-1">
         <For each={view().items}>{(value) => <li class="break-all font-mono text-slate-600">{value}</li>}</For>
       </ul>
@@ -199,7 +205,7 @@ export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyG
                   </Show>
                 </div>
                 <For each={evidenceRows(node())}>
-                  {(row) => <ComponentEvidence label={row.label} values={row.values} />}
+                  {(row) => <ComponentEvidence label={row.label} values={row.values} total={'total' in row ? row.total : undefined} />}
                 </For>
               </section>
             )}

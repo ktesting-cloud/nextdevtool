@@ -400,7 +400,10 @@ export interface ComponentDependencyNode extends ComponentInfo {
   hooksCalled: ComponentHookCall[];
   dataCalls: ComponentDataCall[];
   importedBy: ComponentImporter[];
+  /** Routes that render this node, capped to keep large snapshots small. */
   renderedBy: ComponentRouteRender[];
+  /** Total number of rendering routes, set only when `renderedBy` was capped. */
+  renderedByTotal?: number;
 }
 
 export interface ComponentRuntimeSummary {

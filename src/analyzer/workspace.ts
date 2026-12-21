@@ -39,15 +39,20 @@ async function manifestAt(directory: string): Promise<Manifest | null> {
 
 async function classify(directory: string, root: string, manifest: Manifest, workspaceMember: boolean): Promise<WorkspacePackage> {
   const relativePath = path.relative(root, directory).split(path.sep).join('/') || '.';
-  const declared = [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies]
-    .some((dependencies) => Boolean(dependencies?.next));
+  const runtime = Boolean(manifest.dependencies?.next);
+  const declared = runtime || Boolean(manifest.devDependencies?.next || manifest.optionalDependencies?.next);
   const nextScript = Object.values(manifest.scripts ?? {}).some((script) => /(?:^|[\s;&|])next(?:\s|$)/.test(script));
-  const nextConfig = (await Promise.all(['js', 'mjs', 'cjs', 'ts'].map((ext) =>
+  const nextConfig = (await Promise.all(['js', 'mjs', 'cjs', 'ts', 'mts'].map((ext) =>
     fs.pathExists(path.join(directory, `next.config.${ext}`))))).some(Boolean);
   const folders = ['app', 'pages', 'src/app', 'src/pages'];
-  const hasRouter = !workspaceMember && (await Promise.all(folders.map((folder) =>
+  const hasRouter = (await Promise.all(folders.map((folder) =>
     fs.stat(path.join(directory, folder)).then((stat) => stat.isDirectory(), () => false)))).some(Boolean);
-  const isNextApp = declared || nextScript || nextConfig || hasRouter || (!workspaceMember && Boolean(manifest.peerDependencies?.next));
+  // In a workspace, shared UI and utility libraries often list `next` as a dev
+  // or peer dependency. Those only count as apps with a router folder, a next
+  // script or a next.config file.
+  const isNextApp = workspaceMember
+    ? runtime || nextScript || nextConfig || (declared && hasRouter)
+    : declared || nextScript || nextConfig || hasRouter || Boolean(manifest.peerDependencies?.next);
   return { name: manifest.name || path.basename(directory), directory, relativePath, isNextApp };
 }
 

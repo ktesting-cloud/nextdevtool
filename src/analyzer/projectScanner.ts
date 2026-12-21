@@ -623,6 +623,8 @@ interface ComponentRecord {
   absolutePath: string;
   facts: SourceFacts;
   resolvedImports: string[];
+  /** Listed in the Components panel. Other records are hooks or helpers reached through imports. */
+  listed: boolean;
 }
 
 function fileRole(relativePath: string): 'middleware' | 'proxy' | null {
@@ -807,10 +809,15 @@ function stripRouterPrefix(relativePath: string, prefixes: string[]): string | n
 }
 
 
-function inferComponentKind(file: string, exportedName: string): ComponentInfo['kind'] {
-  if (/use[A-Z]/.test(exportedName)) return 'hook';
+const HOOK_NAME = /^use[A-Z]/;
+const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]*$/;
+
+function inferComponentKind(mod: ScannedModule, exportedName: string): ComponentInfo['kind'] {
+  if (/use[A-Z]/.test(exportedName) || /^use-/.test(exportedName)) return 'hook';
+  const named = mod.facts.exportNames.filter((name) => name !== 'default');
+  if (!mod.facts.hasJsx && named.length > 0 && named.every((name) => HOOK_NAME.test(name))) return 'hook';
   if (/Provider$|Context$/i.test(exportedName)) return 'utility';
-  return 'component';
+  return isComponentModule(mod) ? 'component' : 'utility';
 }
 
 function normalizeLiteral(value: string | undefined): string | undefined {
@@ -1159,10 +1166,17 @@ function isSpecialRouteModule(mod: ScannedModule): boolean {
   return isPagesModule(mod.relativePath) || isPagesApiModule(mod.relativePath) || appRouteKind(mod.relativePath) !== null;
 }
 
+/**
+ * A module counts as a component when it sits in a `components/` folder, or
+ * when it renders JSX and exports a PascalCase or default binding. The second
+ * rule finds components kept in folders such as `ui/`, `features/` or next to
+ * the route that uses them.
+ */
 function isComponentModule(mod: ScannedModule): boolean {
   if (fileRole(mod.relativePath) || isSpecialRouteModule(mod)) return false;
   const relative = mod.relativePath.replace(/\\/g, '/');
-  return relative.startsWith('components/') || relative.includes('/components/');
+  if (relative.startsWith('components/') || relative.includes('/components/')) return true;
+  return mod.facts.hasJsx && mod.facts.exportNames.some((name) => name === 'default' || COMPONENT_NAME.test(name));
 }
 
 function discoverRoutes(modules: ScannedModule[]): RouteInfo[] {
@@ -1275,8 +1289,8 @@ function collectRenderedRoutes(
       : routePathFromAppFile(mod.relativePath);
     const seen = new Set<string>();
     const queue = [...mod.resolvedImports];
-    while (queue.length > 0) {
-      const next = queue.shift();
+    for (let index = 0; index < queue.length; index += 1) {
+      const next = queue[index];
       if (!next || seen.has(next)) continue;
       seen.add(next);
       const id = idByPath.get(next);
@@ -1287,7 +1301,9 @@ function collectRenderedRoutes(
       }
       const target = byPath.get(next);
       if (!target) continue;
-      for (const dependency of target.resolvedImports) queue.push(dependency);
+      for (const dependency of target.resolvedImports) {
+        if (!seen.has(dependency)) queue.push(dependency);
+      }
     }
   }
   for (const list of rendered.values()) {
@@ -1295,6 +1311,13 @@ function collectRenderedRoutes(
   }
   return rendered;
 }
+
+/**
+ * A shared component in a large app can be rendered by hundreds of routes.
+ * Listing every one made the dub snapshot several megabytes larger, so each
+ * node keeps the first routes and the total.
+ */
+const RENDERED_BY_LIMIT = 10;
 
 function discoverComponents(modules: ScannedModule[]): ComponentDiscoveryResult {
   const byPath = new Map(modules.map((mod) => [mod.absolutePath, mod]));
@@ -1307,8 +1330,8 @@ function discoverComponents(modules: ScannedModule[]): ComponentDiscoveryResult 
     queue.push(mod);
   }
 
-  while (queue.length > 0) {
-    const current = queue.shift();
+  for (let index = 0; index < queue.length; index += 1) {
+    const current = queue[index];
     if (!current) continue;
     for (const dependency of current.resolvedImports) {
       if (included.has(dependency)) continue;
@@ -1324,18 +1347,20 @@ function discoverComponents(modules: ScannedModule[]): ComponentDiscoveryResult 
     const ext = path.posix.extname(mod.relativePath);
     const exportedName = path.posix.basename(mod.relativePath, ext);
     const renderKind = detectComponentRenderKind(mod.facts);
+    const kind = inferComponentKind(mod, exportedName);
     records.push({
       info: {
         id: `component:${mod.relativePath}`,
         file: mod.relativePath,
         exportedName,
-        kind: inferComponentKind(mod.relativePath, exportedName),
+        kind,
         renderKind,
         directives: mod.facts.directives,
       },
       absolutePath: mod.absolutePath,
       facts: mod.facts,
       resolvedImports: mod.resolvedImports,
+      listed: kind !== 'hook' && isComponentModule(mod),
     });
   }
   records.sort((a, b) => a.info.file.localeCompare(b.info.file));
@@ -1345,7 +1370,7 @@ function discoverComponents(modules: ScannedModule[]): ComponentDiscoveryResult 
   const runtimeSummary: ComponentRuntimeSummary = { client: 0, server: 0 };
 
   for (const record of records) {
-    runtimeSummary[record.info.renderKind] += 1;
+    if (record.listed) runtimeSummary[record.info.renderKind] += 1;
     const dependencies = new Set<string>();
     for (const absolute of record.resolvedImports) {
       const dependencyId = idByPath.get(absolute);
@@ -1368,6 +1393,7 @@ function discoverComponents(modules: ScannedModule[]): ComponentDiscoveryResult 
   const renderedByMap = collectRenderedRoutes(modules, byPath, idByPath);
 
   const nodes = records.map((record) => {
+    const renderedBy = renderedByMap.get(record.info.id) ?? [];
     const dependencies = Array.from(dependencyMap.get(record.info.id) ?? []).sort((a, b) => a.localeCompare(b));
     const dependents = Array.from(dependentsMap.get(record.info.id) ?? []).sort((a, b) => a.localeCompare(b));
     return {
@@ -1378,12 +1404,13 @@ function discoverComponents(modules: ScannedModule[]): ComponentDiscoveryResult 
       hooksCalled: mapHookCalls(record.facts),
       dataCalls: mapDataCalls(record.facts),
       importedBy: importedByMap.get(record.info.id) ?? [],
-      renderedBy: renderedByMap.get(record.info.id) ?? [],
+      renderedBy: renderedBy.slice(0, RENDERED_BY_LIMIT),
+      ...(renderedBy.length > RENDERED_BY_LIMIT ? { renderedByTotal: renderedBy.length } : {}),
     };
   });
 
   const components = records
-    .filter((record) => record.info.kind !== 'hook')
+    .filter((record) => record.listed)
     .map((record) => record.info);
 
   const dataFetchingEntries: DataFetchingEntry[] = [];

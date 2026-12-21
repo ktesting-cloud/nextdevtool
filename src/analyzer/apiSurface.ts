@@ -532,7 +532,9 @@ function noteDeclarator(declaration: unknown, ctx: ReadContext, bucket: ApiInput
       for (const name of patternFields(id)) push(bucket, { source: 'path', name });
     }
     const chain = memberChain(init);
-    if (id.type === 'ObjectPattern' && chain.at(-1) === 'nextUrl' && chain[0] === ctx.requestName) {
+    const urlObject = (chain.at(-1) === 'nextUrl' && chain[0] === ctx.requestName) || isRequestUrl(init, ctx) ||
+      (init?.type === 'Identifier' && typeof init.name === 'string' && ctx.bindings.get(init.name) === 'url');
+    if (id.type === 'ObjectPattern' && urlObject) {
       if (patternFields(id).includes('searchParams')) {
         const local = patternValueName(id, 'searchParams');
         if (local) ctx.bindings.set(local, 'searchParams');
@@ -628,6 +630,7 @@ function classify(init: AstNode, ctx: ReadContext): Bag | undefined {
     }
   }
   if (isParamsValue(init, ctx)) return 'params';
+  if (isRequestUrlSearchParams(init, ctx)) return 'searchParams';
   const chain = memberChain(init);
   if (chain.at(-1) === 'searchParams' && isSearchRoot(chain, ctx)) return 'searchParams';
   if (chain.length === 2 && chain[0] === ctx.requestName && chain[1] === 'headers') return 'headers';
@@ -657,8 +660,24 @@ function isSearchParams(object: AstNode, ctx: ReadContext): boolean {
   if (object.type === 'Identifier' && typeof object.name === 'string' && ctx.bindings.get(object.name) === 'searchParams') {
     return true;
   }
+  if (isRequestUrlSearchParams(object, ctx)) return true;
   const chain = memberChain(object);
   return chain.at(-1) === 'searchParams' && isSearchRoot(chain, ctx);
+}
+
+/** `new URL(request.url).searchParams`, read inline without a local binding. */
+function isRequestUrlSearchParams(node: AstNode | undefined, ctx: ReadContext): boolean {
+  const member = unwrap(node);
+  if (member?.type !== 'MemberExpression' || memberProperty(member) !== 'searchParams') return false;
+  return isRequestUrl(unwrap(asNode(member.object)), ctx);
+}
+
+function isRequestUrl(node: AstNode | undefined, ctx: ReadContext): boolean {
+  if (node?.type !== 'NewExpression') return false;
+  const callee = unwrap(asNode(node.callee));
+  if (callee?.type !== 'Identifier' || callee.name !== 'URL') return false;
+  const chain = memberChain(argNode(node.arguments, 0));
+  return Boolean(ctx.requestName) && chain[0] === ctx.requestName && chain[1] === 'url' && chain.length === 2;
 }
 
 function isSearchRoot(chain: string[], ctx: ReadContext): boolean {

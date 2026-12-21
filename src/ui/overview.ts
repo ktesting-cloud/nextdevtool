@@ -12,7 +12,7 @@ import type {
 } from '../types.js';
 import type { SectionId } from './sections.js';
 import { formatBytes, summarizeLayout } from './format.js';
-import { DASHBOARD_SECTIONS } from './sections.js';
+import { DASHBOARD_SECTIONS, sectionCount } from './sections.js';
 
 export interface OverviewKvRow {
   label: string;
@@ -142,6 +142,10 @@ function addCount(rows: OverviewKvRow[], label: string, count: number): void {
 function sectionLabel(id: SectionId): string {
   const section = DASHBOARD_SECTIONS.find((entry) => entry.id === id);
   return section ? section.label : id;
+}
+
+function count(snapshot: ProjectSnapshot, section: SectionId, live: LiveMcpSnapshot | null = null): number {
+  return sectionCount(snapshot, section, live) ?? 0;
 }
 
 function sectionRow(section: SectionId, count: number, detail: string): OverviewCountRow {
@@ -521,8 +525,6 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
           true,
         );
   const listedCalls = snapshot.dataFetching.calls;
-  const cacheFunctions = Array.isArray(snapshot.dataFetching.cacheFunctions) ? snapshot.dataFetching.cacheFunctions : [];
-  const dataSectionCount = (Array.isArray(listedCalls) ? listedCalls.length : snapshot.dataFetching.entries.length) + cacheFunctions.length;
   let dynamicCalls = 0;
   let cachedCalls = 0;
   if (Array.isArray(listedCalls)) {
@@ -596,22 +598,22 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
   );
 
   const inventory: OverviewCountRow[] = [
-    sectionRow('routes', snapshot.routes.length, routeDetail),
-    sectionRow('pages', snapshot.pages.length, pageDetail),
-    sectionRow('layout', layout.total, layoutDetail),
-    sectionRow('components', snapshot.components.length, componentDetail),
-    sectionRow('component-graph', graphNodes, graphDetail),
-    sectionRow('hooks', snapshot.hooks.length, hookDetail),
-    sectionRow('data-fetching', dataSectionCount, fetchDetail),
-    sectionRow('network', snapshot.network.calls.length, networkDetail),
-    sectionRow('api', snapshot.apiEndpoints.length, apiDetail),
-    sectionRow('middleware', middlewareSummary.total, middlewareDetail),
-    sectionRow('packages', snapshot.packages.length, packageDetail),
-    sectionRow('env', snapshot.envVariables.length, envDetail),
-    sectionRow('assets', assetSummary.totalFiles, formatBytes(assetSummary.totalSize)),
+    sectionRow('routes', count(snapshot, 'routes'), routeDetail),
+    sectionRow('pages', count(snapshot, 'pages'), pageDetail),
+    sectionRow('layout', count(snapshot, 'layout'), layoutDetail),
+    sectionRow('components', count(snapshot, 'components'), componentDetail),
+    sectionRow('component-graph', count(snapshot, 'component-graph'), graphDetail),
+    sectionRow('hooks', count(snapshot, 'hooks'), hookDetail),
+    sectionRow('data-fetching', count(snapshot, 'data-fetching'), fetchDetail),
+    sectionRow('network', count(snapshot, 'network'), networkDetail),
+    sectionRow('api', count(snapshot, 'api'), apiDetail),
+    sectionRow('middleware', count(snapshot, 'middleware'), middlewareDetail),
+    sectionRow('packages', count(snapshot, 'packages'), packageDetail),
+    sectionRow('env', count(snapshot, 'env'), envDetail),
+    sectionRow('assets', count(snapshot, 'assets'), formatBytes(assetSummary.totalSize)),
   ];
   if (live) {
-    inventory.push(sectionRow('live', live.routes.appRouter.length + live.routes.pagesRouter.length, `${live.errors.length} errors`));
+    inventory.push(sectionRow('live', count(snapshot, 'live', live), `${live.errors.length} errors`));
   }
   inventory.push({
     section: null,
