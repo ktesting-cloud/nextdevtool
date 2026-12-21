@@ -1312,14 +1312,7 @@ function collectRenderedRoutes(
   return rendered;
 }
 
-/**
- * A shared component in a large app can be rendered by hundreds of routes.
- * Listing every one made the dub snapshot several megabytes larger, so each
- * node keeps the first routes and the total.
- */
-const RENDERED_BY_LIMIT = 10;
-
-function discoverComponents(modules: ScannedModule[]): ComponentDiscoveryResult {
+function discoverComponents(modules: ScannedModule[], renderedByLimit = Infinity): ComponentDiscoveryResult {
   const byPath = new Map(modules.map((mod) => [mod.absolutePath, mod]));
   const included = new Map<string, ScannedModule>();
   const queue: ScannedModule[] = [];
@@ -1404,8 +1397,8 @@ function discoverComponents(modules: ScannedModule[]): ComponentDiscoveryResult 
       hooksCalled: mapHookCalls(record.facts),
       dataCalls: mapDataCalls(record.facts),
       importedBy: importedByMap.get(record.info.id) ?? [],
-      renderedBy: renderedBy.slice(0, RENDERED_BY_LIMIT),
-      ...(renderedBy.length > RENDERED_BY_LIMIT ? { renderedByTotal: renderedBy.length } : {}),
+      renderedBy: renderedBy.length > renderedByLimit ? renderedBy.slice(0, renderedByLimit) : renderedBy,
+      ...(renderedBy.length > renderedByLimit ? { renderedByTotal: renderedBy.length } : {}),
     };
   });
 
@@ -1659,14 +1652,24 @@ export async function loadProjectMetadata(projectRoot: string, evaluateConfig = 
   };
 }
 
+export interface SnapshotBuildOptions {
+  /**
+   * Keep at most this many rendering routes per component graph node and set
+   * `renderedByTotal`. The dashboard uses a cap because a shared component in a
+   * large app can be rendered by hundreds of routes. `--json` keeps every route.
+   */
+  renderedByLimit?: number;
+}
+
 export function buildSnapshotFromModules(
   projectRoot: string,
   modules: ScannedModule[],
   metadata: ProjectMetadata,
+  options: SnapshotBuildOptions = {},
 ): ProjectSnapshot {
   const appModules = modules.filter((module) => !module.workspacePackage);
   const routes = discoverRoutes(appModules);
-  const componentResult = discoverComponents(modules);
+  const componentResult = discoverComponents(modules, options.renderedByLimit);
   const apiEndpoints = discoverApiEndpoints(modules);
   const middleware = discoverMiddleware(appModules);
   const { pkg, assets, nextConfig } = metadata;

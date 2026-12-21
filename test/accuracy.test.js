@@ -3,11 +3,17 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { ProjectIndex } from '../dist/analyzer/projectIndex.js';
 import { parseSource } from '../dist/analyzer/sourceFacts.js';
 import { discoverWorkspace } from '../dist/analyzer/workspace.js';
 import { buildOverview } from '../dist/ui/overview.js';
 import { DASHBOARD_SECTIONS, sectionCount } from '../dist/ui/sections.js';
+
+const exec = promisify(execFile);
+const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 
 async function writeTree(root, files) {
   await Promise.all(
@@ -140,7 +146,7 @@ test('sidebar and overview counts come from one place', async (t) => {
   assert.ok(DASHBOARD_SECTIONS.length > 0);
 });
 
-test('component route lists are capped with a total for widely shared components', async (t) => {
+test('the dashboard caps component route lists while JSON keeps every route', async (t) => {
   const files = {
     'package.json': { name: 'app', dependencies: { next: '16' } },
     'components/Button.tsx': 'export function Button() { return <button />; }',
@@ -149,8 +155,17 @@ test('component route lists are capped with a total for widely shared components
     files[`app/p${index}/page.tsx`] = 'import { Button } from "../../components/Button"; export default function P() { return <Button />; }';
   }
   const root = await fixture(t, 'nextdevtool-cap-', files);
-  const snapshot = await new ProjectIndex(root).coldScan();
-  const button = snapshot.componentGraph.nodes.find((node) => node.file === 'components/Button.tsx');
-  assert.equal(button.renderedBy.length, 10);
-  assert.equal(button.renderedByTotal, 25);
+  const buttonIn = (snapshot) => snapshot.componentGraph.nodes.find((node) => node.file === 'components/Button.tsx');
+
+  const full = buttonIn(await new ProjectIndex(root).coldScan());
+  assert.equal(full.renderedBy.length, 25);
+  assert.equal(Object.hasOwn(full, 'renderedByTotal'), false);
+
+  const capped = buttonIn(await new ProjectIndex(root, { renderedByLimit: 10 }).coldScan());
+  assert.equal(capped.renderedBy.length, 10);
+  assert.equal(capped.renderedByTotal, 25);
+  assert.deepEqual(capped.renderedBy, full.renderedBy.slice(0, 10));
+
+  const { stdout } = await exec(process.execPath, [cli, root, '--json']);
+  assert.equal(buttonIn(JSON.parse(stdout)).renderedBy.length, 25);
 });

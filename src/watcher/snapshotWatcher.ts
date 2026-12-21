@@ -7,6 +7,9 @@ import { isAppMetadataFile } from '../analyzer/projectScanner.js';
 import { ProjectIndex, type FileChange } from '../analyzer/projectIndex.js';
 import type { ProjectSnapshot } from '../types.js';
 
+/** The dashboard lists the first routes per component and shows the total. */
+const DASHBOARD_RENDERED_BY_LIMIT = 10;
+
 type SnapshotEvents = {
   snapshot: [ProjectSnapshot];
   error: [Error];
@@ -60,7 +63,11 @@ export class SnapshotWatcher {
   private readonly watchPaths: string[];
 
   constructor(private readonly projectRoot: string, private readonly workspace?: Workspace, evaluateConfig = true) {
-    this.index = new ProjectIndex(projectRoot, { ...(workspace ? { workspace } : {}), evaluateConfig });
+    this.index = new ProjectIndex(projectRoot, {
+      ...(workspace ? { workspace } : {}),
+      evaluateConfig,
+      renderedByLimit: DASHBOARD_RENDERED_BY_LIMIT,
+    });
     const shared = workspace?.packages.filter((pkg) => !pkg.isNextApp && pkg.relativePath !== '.') ?? [];
     const rootConfigs = workspace && workspace.root !== projectRoot
       ? ['package.json', 'tsconfig.json', 'jsconfig.json'].map((file) => path.join(workspace.root, file))
