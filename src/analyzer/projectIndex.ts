@@ -33,6 +33,8 @@ export type FileChange = 'add' | 'change' | 'unlink';
 export interface ProjectIndexOptions {
   workspace?: Workspace;
   evaluateConfig?: boolean;
+  /** See SnapshotBuildOptions.renderedByLimit. Unset keeps every route. */
+  renderedByLimit?: number;
 }
 
 export interface ProjectChange {
@@ -227,7 +229,9 @@ export class ProjectIndex {
       throw new Error('Project metadata is not loaded');
     }
     const modules = [...this.modules.values()];
-    const snapshot = buildSnapshotFromModules(this.projectRoot, modules, this.metadata);
+    const snapshot = buildSnapshotFromModules(this.projectRoot, modules, this.metadata, {
+      ...(this.options.renderedByLimit !== undefined ? { renderedByLimit: this.options.renderedByLimit } : {}),
+    });
     if (this.options.workspace && this.options.workspace.packages.length > 1) {
       const sharedPackages = new Set(modules.flatMap((module) => module.workspacePackage ? [module.workspacePackage] : []));
       const packageUses = new Map<string, PackageUse[]>();
