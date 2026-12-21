@@ -14,6 +14,7 @@ export class ImportResolver {
   private readonly workspacePackages: WorkspacePackage[];
   private readonly packagesByName: Map<string, WorkspacePackage>;
   private readonly packageExports = new Map<string, boolean>();
+  private readonly owners = new Map<string, WorkspacePackage | null>();
 
   constructor(private readonly projectRoot: string, workspacePackages: WorkspacePackage[] = []) {
     this.workspacePackages = [...workspacePackages].sort((a, b) => b.directory.length - a.directory.length);
@@ -28,35 +29,53 @@ export class ImportResolver {
   }
 
   sharedPackage(file: string): WorkspacePackage | undefined {
-    const owner = this.workspacePackages.find((pkg) => isWithin(pkg.directory, file));
+    const owner = this.ownerOf(file);
     return owner && owner.directory !== this.projectRoot && !owner.isNextApp && owner.relativePath !== '.' ? owner : undefined;
   }
 
   isAppSource(file: string): boolean {
     if (!isWithin(this.projectRoot, file)) return false;
-    const owner = this.workspacePackages.find((pkg) => isWithin(pkg.directory, file));
+    const owner = this.ownerOf(file);
     return !owner || owner.directory === this.projectRoot;
   }
 
-  resolve(fromFile: string, specifier: string): string | null {
-    try {
-      const result = this.factory.resolveFileSync(fromFile, specifier);
-      const resolved = this.allowedPath(result.path);
-      if (resolved) return resolved;
-      const [first, second] = specifier.split('/');
-      if (!first || first.startsWith('.') || first.includes(':')) return null;
-      const name = first.startsWith('@') ? `${first}/${second ?? ''}` : first;
-      const pkg = this.packagesByName.get(name);
-      if (!pkg || pkg.isNextApp || pkg.relativePath === '.') return null;
+  /** Innermost workspace package that contains the file. Packages are sorted deepest first. */
+  private ownerOf(file: string): WorkspacePackage | undefined {
+    if (!this.workspacePackages.length) return undefined;
+    const cached = this.owners.get(file);
+    if (cached !== undefined) return cached ?? undefined;
+    const owner = this.workspacePackages.find((pkg) => isWithin(pkg.directory, file));
+    this.owners.set(file, owner ?? null);
+    return owner;
+  }
 
-      // A workspace checkout may not have node_modules symlinks yet. Resolve
-      // from the package itself so the resolver still honors its exports map.
-      const self = this.allowedPath(this.factory.sync(pkg.directory, specifier).path);
-      if (self && isWithin(pkg.directory, self)) return self;
-      if (this.hasExports(pkg.directory)) return null;
-      const subpath = specifier.slice(name.length + 1);
-      const local = this.allowedPath(this.factory.sync(pkg.directory, subpath ? `./${subpath}` : '.').path);
-      return local && isWithin(pkg.directory, local) ? local : null;
+  resolve(fromFile: string, specifier: string): string | null {
+    const direct = this.tryResolve(() => this.factory.resolveFileSync(fromFile, specifier).path);
+    if (direct) return direct;
+    const [first, second] = specifier.split('/');
+    if (!first || first.startsWith('.') || first.includes(':')) return null;
+    const name = first.startsWith('@') ? `${first}/${second ?? ''}` : first;
+    const pkg = this.packagesByName.get(name);
+    if (!pkg || pkg.isNextApp || pkg.relativePath === '.') return null;
+
+    // A workspace checkout may not have node_modules symlinks yet. Resolve
+    // from the package itself so the resolver still honors its exports map.
+    const self = this.tryResolve(() => this.factory.sync(pkg.directory, specifier).path);
+    if (self && isWithin(pkg.directory, self)) return self;
+    const subpath = specifier.slice(name.length + 1);
+    if (!this.hasExports(pkg.directory)) {
+      const local = this.tryResolve(() => this.factory.sync(pkg.directory, subpath ? `./${subpath}` : '.').path);
+      if (local && isWithin(pkg.directory, local)) return local;
+    }
+    // Packages built with tsup or tsc point main/exports at dist/, which does not
+    // exist before a build. Fall back to the matching file under src/.
+    const source = this.tryResolve(() => this.factory.sync(pkg.directory, subpath ? `./src/${subpath}` : './src').path);
+    return source && isWithin(pkg.directory, source) ? source : null;
+  }
+
+  private tryResolve(run: () => string | undefined): string | null {
+    try {
+      return this.allowedPath(run());
     } catch {
       return null;
     }
@@ -75,8 +94,13 @@ export class ImportResolver {
   private hasExports(directory: string): boolean {
     const cached = this.packageExports.get(directory);
     if (cached !== undefined) return cached;
-    const pkg = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8')) as { exports?: unknown };
-    const value = pkg.exports !== undefined;
+    let value = false;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8')) as { exports?: unknown };
+      value = pkg.exports !== undefined;
+    } catch {
+      // A package.json removed or mid-write during watch mode: treat as no exports map.
+    }
     this.packageExports.set(directory, value);
     return value;
   }
@@ -97,7 +121,14 @@ export class ImportResolver {
   }
 }
 
+const UNNORMALIZED = /(?:^|\/)\.{1,2}(?:\/|$)|\/\//;
+
 export function isWithin(directory: string, file: string): boolean {
+  // Fast path for the common case: two normalized absolute POSIX paths.
+  if (path.sep === '/' && directory.startsWith('/') && file.startsWith('/') && !UNNORMALIZED.test(directory) && !UNNORMALIZED.test(file)) {
+    const base = directory.length > 1 && directory.endsWith('/') ? directory.slice(0, -1) : directory;
+    return file === base || base === '/' || file.startsWith(`${base}/`);
+  }
   const relative = path.relative(directory, file);
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }

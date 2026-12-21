@@ -1,6 +1,6 @@
 import { indexSourceLines, type LineLookup } from './sourceLines.js';
 import path from 'node:path';
-import { parseSync, visitorKeys, type Comment, type ParseResult } from 'oxc-parser';
+import { parseSync as oxcParseSync, rawTransferSupported, visitorKeys, type Comment, type ParserOptions, type ParseResult } from 'oxc-parser';
 import type { HttpMethod, MiddlewareMatch, MiddlewareUsage, NetworkLibrary, NetworkProtocol, RemotePattern, SourceDirectives } from '../types.js';
 import { collectApiSurface, type ApiHandlerFact } from './apiSurface.js';
 
@@ -122,6 +122,8 @@ export interface SourceFacts {
   cacheFunctions: CacheFunctionFact[];
   envReads: EnvReadFact[];
   assetLiterals: AssetLiteralFact[];
+  /** The file renders JSX somewhere. */
+  hasJsx: boolean;
   description?: string;
   parsed: boolean;
 }
@@ -181,6 +183,7 @@ export function emptyFacts(): SourceFacts {
     cacheFunctions: [],
     envReads: [],
     assetLiterals: [],
+    hasJsx: false,
     parsed: false,
   };
 }
@@ -191,6 +194,23 @@ export function langFor(filename: string): 'js' | 'jsx' | 'ts' | 'tsx' {
   if (ext === '.jsx') return 'jsx';
   if (ext === '.ts' || ext === '.mts' || ext === '.cts') return 'ts';
   return 'js';
+}
+
+// Raw transfer hands the AST to JS through shared memory instead of JSON,
+// which roughly halves deserialization time. It needs a 64-bit platform.
+// The option is not in oxc-parser's public types yet, so it is added here.
+let rawTransfer = rawTransferSupported();
+
+function parseSync(filename: string, source: string, options: ParserOptions): ParseResult {
+  if (rawTransfer) {
+    try {
+      return oxcParseSync(filename, source, { ...options, experimentalRawTransfer: true } as ParserOptions);
+    } catch {
+      // Fall back to the JSON transfer for the rest of the process.
+      rawTransfer = false;
+    }
+  }
+  return oxcParseSync(filename, source, options);
 }
 
 export function parseSource(filename: string, source: string): SourceFacts {
@@ -243,6 +263,8 @@ function factsFromParse(source: string, result: ParseResult): SourceFacts {
   const moduleCache = leadingCacheDirective(program);
   walkScoped(program, {}, (node, scope) => {
     const cache = scope.functionCache ?? moduleCache;
+    if (node.type === 'JSXElement' || node.type === 'JSXFragment') facts.hasJsx = true;
+    noteEnvRead(node, facts, lineAt);
     noteDirective(node, facts);
     noteAssetLiteral(node, facts, lineAt);
     noteCall(node, facts, headerLocals, dataHookLocals, lineAt, scope.component, cache);
@@ -258,7 +280,9 @@ function factsFromParse(source: string, result: ParseResult): SourceFacts {
   facts.hookCalls.sort((a, b) => a.start - b.start || a.name.localeCompare(b.name));
   facts.dataCalls.sort((a, b) => a.start - b.start || a.label.localeCompare(b.label));
   facts.assetLiterals.sort((a, b) => a.line - b.line || a.value.localeCompare(b.value));
-  facts.cacheFunctions = collectCacheFunctions(program, lineAt, result);
+  // Both passes below look for syntax that must appear verbatim in the file,
+  // so a substring check lets most files skip a full AST walk.
+  if (mayUseCacheApis(source)) facts.cacheFunctions = collectCacheFunctions(program, lineAt, result);
   collectExportedValues(program, facts);
   facts.calls.nextResponse = RESPONSE_ORDER.filter((usage) => facts.calls.nextResponse.includes(usage));
   const description = leadingDescription(source, result.comments);
@@ -266,8 +290,7 @@ function factsFromParse(source: string, result: ParseResult): SourceFacts {
     facts.description = description;
   }
   facts.pagesApiMethods = HTTP_METHOD_ORDER.filter((method) => facts.pagesApiMethods.includes(method));
-  facts.apiHandlers = collectApiSurface(program, lineAt);
-  walk(program, (node) => noteEnvRead(node, facts, lineAt));
+  facts.apiHandlers = collectApiSurface(program, lineAt, source.includes('use server'));
   facts.envReads.sort((a, b) => a.start - b.start || a.name.localeCompare(b.name));
   return facts;
 }
@@ -347,6 +370,33 @@ interface ScanScope {
   functionNode?: AstNode;
 }
 
+function mayUseCacheApis(source: string): boolean {
+  return source.includes('use cache') || source.includes('cacheLife') || source.includes('cacheTag');
+}
+
+/** Child keys that can hold runtime code. TypeScript-only subtrees are skipped. */
+const TYPE_ONLY_KEYS = new Set(['typeAnnotation', 'typeParameters', 'returnType', 'typeArguments', 'superTypeArguments', 'implements']);
+const CODE_BEARING_TS = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'TSInstantiationExpression',
+  'TSTypeAssertion',
+  'TSEnumDeclaration',
+  'TSEnumBody',
+  'TSEnumMember',
+  'TSModuleDeclaration',
+  'TSModuleBlock',
+  'TSExportAssignment',
+  'TSParameterProperty',
+]);
+const valueKeys: Record<string, readonly string[]> = Object.fromEntries(
+  Object.entries(visitorKeys).map(([type, keys]) => [
+    type,
+    type.startsWith('TS') && !CODE_BEARING_TS.has(type) ? [] : keys.filter((key) => !TYPE_ONLY_KEYS.has(key)),
+  ]),
+);
+
 function walk(node: unknown, visit: (node: AstNode) => void): void {
   if (Array.isArray(node)) {
     for (const item of node) walk(item, visit);
@@ -356,7 +406,7 @@ function walk(node: unknown, visit: (node: AstNode) => void): void {
   const ast = node as AstNode;
   if (typeof ast.type !== 'string') return;
   visit(ast);
-  const keys = visitorKeys[ast.type];
+  const keys = valueKeys[ast.type];
   if (!keys) return;
   for (const key of keys) {
     walk(ast[key], visit);
@@ -373,7 +423,7 @@ function walkScoped(node: unknown, scope: ScanScope, visit: (node: AstNode, scop
   if (typeof ast.type !== 'string') return;
   visit(ast, scope);
   const next = scopeForChild(ast, scope);
-  const keys = visitorKeys[ast.type];
+  const keys = valueKeys[ast.type];
   if (!keys) return;
   for (const key of keys) {
     walkScoped(ast[key], next, visit);
@@ -1658,7 +1708,7 @@ function collectCacheFunctions(program: AstNode, lineAt: LineLookup, result: Par
     }
     if (ast.type === 'CallExpression') noteCacheCall(ast, next, lineAt, sites, lifeNames, tagNames);
 
-    const keys = visitorKeys[ast.type];
+    const keys = valueKeys[ast.type];
     if (!keys) return;
     for (const key of keys) walkCache(ast[key], next);
   };
