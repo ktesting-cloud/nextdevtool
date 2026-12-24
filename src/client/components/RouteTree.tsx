@@ -123,6 +123,17 @@ function Selection(props: { roots: RouteTreeNode[]; fileId: string | null; segme
               <BoundaryLabel boundary={current().file.boundary} />
               <span class="font-mono text-slate-500">{current().node.routePath}</span>
             </p>
+            <Show when={current().file.rendering}>
+              {(rendering) => (
+                <>
+                  <h3 class="mt-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Rendering</h3>
+                  <p class="mt-1 text-slate-800">{rendering().mode}</p>
+                  <Show when={rendering().reason}>
+                    <p class="mt-1 text-slate-500">{rendering().reason}</p>
+                  </Show>
+                </>
+              )}
+            </Show>
             <Show when={props.segmentConfig && segmentConfigRows(current().file.segmentConfig).length > 0}>
               <h3 class="mt-3 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Segment config</h3>
               <ConfigLines file={current().file} />
@@ -162,6 +173,8 @@ export function RouteTree(props: {
   routes: RouteInfo[];
   layout: AppLayoutNode | undefined;
   segmentConfig?: boolean;
+  /** Shown in the header. Defaults to every file in the tree. */
+  count?: number;
 }) {
   const trees = createMemo(() => routeTrees(props.layout, props.routes));
   const [picked, setPicked] = createSignal<string | null>(null);
@@ -173,7 +186,7 @@ export function RouteTree(props: {
   });
 
   return (
-    <Panel title={props.title} description={props.description} count={countRouteFiles(trees())}>
+    <Panel title={props.title} description={props.description} count={props.count ?? countRouteFiles(trees())}>
       <Show when={trees().length > 0} fallback={<EmptyState>No routes detected yet.</EmptyState>}>
         <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div class="max-h-[36rem] overflow-auto border border-slate-200 bg-white" role="tree" aria-label={props.title}>

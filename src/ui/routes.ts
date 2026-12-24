@@ -44,6 +44,8 @@ export interface RouteTreeFile {
   kind: string;
   file: string;
   boundary: RouteBoundary | null;
+  /** How a page or route handler renders, with the reason when another file decides it. */
+  rendering?: { mode: string; reason?: string };
   segmentConfig?: SegmentConfig;
 }
 
@@ -175,7 +177,8 @@ export function classifyAppSegment(name: string): AppSegmentClassification | nul
     type: 'segment',
     segment: trimmed,
     label: trimmed,
-    pathSegment: formatDynamicSegment(trimmed),
+    // `%5Ffolder` is how a URL segment starts with an underscore, since `_folder` is private.
+    pathSegment: formatDynamicSegment(trimmed.replace(/^%5F/i, '_')),
   };
 }
 
@@ -296,15 +299,24 @@ function routesByFile(routes: readonly RouteInfo[]): Map<string, RouteInfo> {
   return map;
 }
 
+const RENDER_MODE_TEXT: Record<NonNullable<RouteInfo['dataFetching']>['renderMode'], string> = {
+  static: 'Static',
+  isr: 'ISR',
+  ssr: 'Dynamic (SSR)',
+  dynamic: 'Dynamic',
+};
+
 function toFile(kind: string, file: string, routes: Map<string, RouteInfo>): RouteTreeFile {
   const normalized = file.replaceAll('\\', '/');
   const route = routes.get(normalized);
   const segmentConfig = kind === 'page' || kind === 'layout' ? route?.segmentConfig : undefined;
+  const data = kind === 'page' || kind === 'route' ? route?.dataFetching : undefined;
   return {
     id: normalized,
     kind,
     file: normalized,
     boundary: routeBoundary(route),
+    ...(data ? { rendering: { mode: RENDER_MODE_TEXT[data.renderMode], ...(data.reason ? { reason: data.reason } : {}) } } : {}),
     ...(segmentConfig ? { segmentConfig } : {}),
   };
 }

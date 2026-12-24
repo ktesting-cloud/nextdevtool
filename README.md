@@ -101,6 +101,10 @@ See [Security](SECURITY.md) for deployment boundaries, release checks, and repor
 nextdevtool --open
 ```
 
+### Show the full error
+
+A failed command prints one line. Set `NEXTDEVTOOL_DEBUG=1` to add the stack trace for a bug report.
+
 ### Show help
 
 ```bash

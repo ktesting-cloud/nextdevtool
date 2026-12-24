@@ -5,6 +5,7 @@ import { glob } from 'glob';
 import { componentBoundary } from '../ui/boundary.js';
 import { envFileSide, publishEnvVariables } from '../ui/env.js';
 import { dataCallName } from '../ui/dataFetching.js';
+import { findRequestApi, type RequestReach } from './requestReach.js';
 import { describeBoundary } from '../ui/middleware.js';
 import { buildPackageGraph, packageNote, packageUsesFromImports, sortPackages } from '../ui/packages.js';
 import {
@@ -269,11 +270,12 @@ async function readConfigLiterals(configPath: string) {
 
 function applyConfigLiterals(
   summary: NextConfigSummary,
-  literals: Pick<NextConfigSummary, 'cacheComponents' | 'partialPrefetching' | 'distDir'>,
+  literals: Pick<NextConfigSummary, 'cacheComponents' | 'partialPrefetching' | 'distDir' | 'basePath'>,
 ): NextConfigSummary {
   if (literals.cacheComponents !== undefined) summary.cacheComponents = literals.cacheComponents;
   if (literals.partialPrefetching !== undefined) summary.partialPrefetching = literals.partialPrefetching;
   if (summary.evaluation !== 'loaded' && literals.distDir && literals.distDir !== '.next') summary.distDir = literals.distDir;
+  if (summary.evaluation !== 'loaded' && literals.basePath) summary.basePath = literals.basePath;
   return summary;
 }
 
@@ -427,7 +429,9 @@ function buildExplanations(route: RouteInfo, rendering: PageRenderingInsight, da
   const messages: string[] = [];
 
   if (rendering.isStaticGenerated && !rendering.isIncrementalStaticRegeneration) {
-    if (dataFetching.serverSources.length === 0 || dataFetching.serverSources.every((source) => source.startsWith('fetch'))) {
+    if (route.dataFetching?.reason) {
+      messages.push(route.dataFetching.reason);
+    } else if (dataFetching.serverSources.length === 0 || dataFetching.serverSources.every((source) => source.startsWith('fetch'))) {
       messages.push('This page is static because no dynamic data sources were detected.');
     }
   }
@@ -436,6 +440,7 @@ function buildExplanations(route: RouteInfo, rendering: PageRenderingInsight, da
     if (dataFetching.serverSources.includes('getServerSideProps')) {
       messages.push('SSR enabled via getServerSideProps.');
     }
+    if (route.dataFetching?.reason) messages.push(route.dataFetching.reason);
     if (dataFetching.dynamic === 'force-dynamic' || dataFetching.dynamic === 'error') {
       messages.push(`Dynamic rendering forced with dynamic="${dataFetching.dynamic}".`);
     }
@@ -980,6 +985,11 @@ function analyzeAppRouteContent(facts: SourceFacts): RouteDataFetchingInfo {
     renderMode = 'dynamic';
   }
 
+  if (facts.calls.requestTime) {
+    sources.add('connection()');
+    renderMode = 'dynamic';
+  }
+
   if (!renderMode) {
     renderMode = 'static';
   }
@@ -990,6 +1000,126 @@ function analyzeAppRouteContent(facts: SourceFacts): RouteDataFetchingInfo {
     ...(revalidate ? { revalidate } : {}),
     ...(dynamic ? { dynamic } : {}),
   } satisfies RouteDataFetchingInfo;
+}
+
+interface AppRouteModule {
+  mod: ScannedModule;
+  route: RouteInfo;
+}
+
+const NON_STATIC_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function numericRevalidate(value: string | undefined): number | undefined {
+  const parsed = Number(normalizeLiteral(value) || NaN);
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+/** Directory of the deepest `[param]` segment above a route file. */
+function deepestDynamicDirectory(file: string): string | undefined {
+  const segments = path.posix.dirname(file).split('/');
+  while (segments.length && !segments.at(-1)?.includes('[')) segments.pop();
+  return segments.length ? segments.join('/') : undefined;
+}
+
+function isWithinDirectory(directory: string, parent: string): boolean {
+  return directory === parent || directory.startsWith(`${parent}/`);
+}
+
+/**
+ * Apply the rules one file cannot answer alone: settings and request APIs in
+ * the layouts above a page, params without `generateStaticParams`, and the
+ * default for route handlers, which changed in Next.js 15.
+ */
+function resolveAppRenderModes(
+  entries: AppRouteModule[],
+  nextMajor: number,
+  byPath: ReadonlyMap<string, ScannedModule>,
+): void {
+  const reached = new Map<ScannedModule, RequestReach | undefined>();
+  const reach = (entry: AppRouteModule) => {
+    if (entry.mod.facts.directives.useClient) return undefined;
+    if (!reached.has(entry.mod)) {
+      const names = entry.route.kind === 'route' ? ['GET'] : ['default', 'generateMetadata'];
+      reached.set(entry.mod, findRequestApi(entry.mod, names, byPath));
+    }
+    return reached.get(entry.mod);
+  };
+  const layouts = entries.filter((entry) => entry.route.kind === 'layout');
+  for (const { mod, route } of entries) {
+    const info = route.dataFetching;
+    if (!info || (route.kind !== 'page' && route.kind !== 'route')) continue;
+    const directory = path.posix.dirname(route.file);
+    const above = route.kind === 'page'
+      ? layouts.filter((layout) => isWithinDirectory(directory, path.posix.dirname(layout.route.file)))
+      : [];
+    const chain: AppRouteModule[] = [...above, { mod, route }];
+    const setting = (entry: AppRouteModule) => normalizeLiteral(entry.mod.facts.literals.dynamic);
+    const where = (entry: AppRouteModule) => entry.route === route ? '' : ` in ${entry.route.file}`;
+    const set = (renderMode: RouteDataFetchingInfo['renderMode'], reason: string) => {
+      route.dataFetching = { ...info, renderMode, reason };
+    };
+
+    if (route.kind === 'route' && mod.facts.exportNames.some((name) => NON_STATIC_METHODS.has(name))) {
+      set('dynamic', 'A route file with a handler for POST, PUT, PATCH or DELETE is never static.');
+      continue;
+    }
+    const forced = chain.find((entry) => setting(entry) === 'force-dynamic');
+    if (forced) {
+      if (forced.route !== route) set('dynamic', `Dynamic rendering is forced${where(forced)}.`);
+      continue;
+    }
+    const revalidates = chain
+      .map((entry) => numericRevalidate(entry.mod.facts.literals.revalidate))
+      .filter((value) => value !== undefined);
+    const lowestRevalidate = revalidates.length ? Math.min(...revalidates) : undefined;
+    const pinned = chain.find((entry) => setting(entry) === 'force-static');
+    if (pinned) {
+      set(lowestRevalidate ? 'isr' : 'static', `Static rendering is forced${where(pinned)}.`);
+      continue;
+    }
+    if (info.renderMode === 'dynamic') continue;
+
+    if (route.kind === 'page' && mod.facts.calls.searchParams && !mod.facts.directives.useClient) {
+      set('dynamic', 'The page reads searchParams, so it renders on each request.');
+      continue;
+    }
+    const requestLayout = above.find((entry) => entry.route.dataFetching?.renderMode === 'dynamic');
+    if (requestLayout) {
+      set('dynamic', `A layout above this page renders on each request: ${requestLayout.route.file}.`);
+      continue;
+    }
+
+    const helper = chain.map((entry) => ({ entry, found: reach(entry) })).find((item) => item.found);
+    if (helper?.found) {
+      const from = helper.entry.route === route ? 'This route' : `The layout ${helper.entry.route.file}`;
+      set('dynamic', `${from} reaches ${helper.found.api} in ${helper.found.file}, so it renders on each request.`);
+      continue;
+    }
+
+    const dynamicDirectory = deepestDynamicDirectory(route.file);
+    const listsParams = dynamicDirectory !== undefined && chain.some((entry) =>
+      hasExport(entry.mod.facts, 'generateStaticParams') &&
+      isWithinDirectory(path.posix.dirname(entry.route.file), dynamicDirectory));
+    if (dynamicDirectory !== undefined && !listsParams) {
+      set('dynamic', 'The path has dynamic params and no generateStaticParams, so it renders on request.');
+      continue;
+    }
+    if (route.kind === 'route') {
+      if (!listsParams && !lowestRevalidate && nextMajor >= 15) {
+        set('dynamic', 'Route handlers are not cached by default since Next.js 15.');
+      }
+      continue;
+    }
+    if (info.renderMode === 'static' && lowestRevalidate) {
+      set('isr', 'A layout above this page sets revalidate.');
+    }
+  }
+}
+
+/** Major version from a declared range. A tag such as `latest` counts as the newest release. */
+function declaredNextMajor(version: string | undefined): number {
+  const major = version?.match(/\d+/)?.[0];
+  return major ? Number(major) : 16;
 }
 
 function analyzeRouteDataFetching(facts: SourceFacts, segmentType: 'pages' | 'app'): RouteDataFetchingInfo {
@@ -1179,8 +1309,9 @@ function isComponentModule(mod: ScannedModule): boolean {
   return mod.facts.hasJsx && mod.facts.exportNames.some((name) => name === 'default' || COMPONENT_NAME.test(name));
 }
 
-function discoverRoutes(modules: ScannedModule[]): RouteInfo[] {
+function discoverRoutes(modules: ScannedModule[], nextMajor: number, cacheComponents: boolean, byPath: ReadonlyMap<string, ScannedModule>): RouteInfo[] {
   const routes: RouteInfo[] = [];
+  const appEntries: AppRouteModule[] = [];
 
   for (const mod of modules) {
     if (isPagesModule(mod.relativePath)) {
@@ -1211,7 +1342,7 @@ function discoverRoutes(modules: ScannedModule[]): RouteInfo[] {
         ? detectComponentRenderKind(mod.facts)
         : undefined;
     const segmentConfig = segmentKind === 'page' || segmentKind === 'layout' ? segmentConfigFrom(mod.facts) : undefined;
-    routes.push({
+    const route: RouteInfo = {
       id: `app:${mod.relativePath}`,
       file: mod.relativePath,
       path: routePath,
@@ -1221,8 +1352,13 @@ function discoverRoutes(modules: ScannedModule[]): RouteInfo[] {
       ...(renderKind ? { renderKind } : {}),
       directives: mod.facts.directives,
       ...(segmentConfig ? { segmentConfig } : {}),
-    });
+    };
+    routes.push(route);
+    appEntries.push({ mod, route });
   }
+
+  // Cache Components prerenders a static shell for every page, so these rules do not apply.
+  if (!cacheComponents) resolveAppRenderModes(appEntries, nextMajor, byPath);
 
   return routes.sort((a, b) => a.file.localeCompare(b.file) || a.kind.localeCompare(b.kind));
 }
@@ -1668,14 +1804,14 @@ export function buildSnapshotFromModules(
   options: SnapshotBuildOptions = {},
 ): ProjectSnapshot {
   const appModules = modules.filter((module) => !module.workspacePackage);
-  const routes = discoverRoutes(appModules);
   const componentResult = discoverComponents(modules, options.renderedByLimit);
   const apiEndpoints = discoverApiEndpoints(modules);
   const middleware = discoverMiddleware(appModules);
   const { pkg, assets, nextConfig } = metadata;
+  const nextVersion = declaredNextVersion(pkg);
+  const routes = discoverRoutes(appModules, declaredNextMajor(nextVersion), nextConfig.cacheComponents === true, new Map(modules.map((mod) => [mod.absolutePath, mod])));
   const appLayoutTree = metadata.appLayoutTree;
 
-  const nextVersion = declaredNextVersion(pkg);
   const projectName = pkg?.name ?? path.basename(projectRoot);
   const packageExtraction = extractPackages(pkg);
   const packageGraph = buildPackageGraph(

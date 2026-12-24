@@ -24,6 +24,8 @@ export interface RouteDataFetchingInfo {
   sources: string[];
   revalidate?: string;
   dynamic?: string;
+  /** Why the mode differs from what the route file alone shows. */
+  reason?: string;
 }
 
 export interface RouteInfo {

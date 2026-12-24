@@ -48,13 +48,33 @@ async function resolvePackageVersion(): Promise<string> {
   }
 }
 
+/** Prints the message alone. Set NEXTDEVTOOL_DEBUG=1 to include the stack for a bug report. */
+function reportError(error: unknown): void {
+  const debug = Boolean(process.env.NEXTDEVTOOL_DEBUG);
+  const text = error instanceof Error ? (debug ? error.stack : undefined) ?? error.message : String(error);
+  console.error(`\n✖ ${text}\n`);
+}
+
 function describeTarget(server: VisualizerServer): string {
   if (!server.target) {
     return '   Next dev server: none detected. Showing the static scan.';
   }
   const how = server.target.source === 'flag' ? 'from --target' : 'from port probe';
+  if (!server.target.reachable) {
+    return `   Next dev server: ${server.target.url} is not answering. Showing the static scan until it starts.`;
+  }
   const mcp = server.target.mcpReachable ? 'MCP reachable' : 'MCP unavailable';
   return `   Next dev server: ${server.target.url} (${how}; ${mcp})`;
+}
+
+async function readSnapshotFile(file: string): Promise<unknown> {
+  const resolved = path.resolve(file);
+  if (!(await fs.pathExists(resolved))) throw new Error(`Snapshot file not found: ${resolved}`);
+  try {
+    return await fs.readJson(resolved) as unknown;
+  } catch {
+    throw new Error(`${resolved} is not valid JSON. Create it with nextdevtool --json.`);
+  }
 }
 
 async function main() {
@@ -99,7 +119,7 @@ async function main() {
         throw new Error('--evaluate-config is only available for dashboard scans of trusted projects.');
       }
       if (options.json || options.diff) {
-        const previous = options.diff ? await fs.readJson(path.resolve(options.diff)) as unknown : undefined;
+        const previous = options.diff ? await readSnapshotFile(options.diff) : undefined;
         const snapshot = redactSnapshotEnv(await generateSnapshot(projectRoot, { workspace, evaluateConfig: false }));
         console.log(JSON.stringify(options.diff ? diffSnapshots(previous, snapshot) : snapshot, null, 2));
         return;
@@ -160,15 +180,14 @@ async function main() {
         console.log(describeTarget(server));
         console.log('');
       } catch (error) {
-        console.error('\n✖ Failed to launch visualizer');
-        console.error(error instanceof Error ? error.stack ?? error.message : error);
+        reportError(error);
         await cleanup();
         process.exitCode = 1;
       }
     });
 
   program.parseAsync(process.argv).catch((error: unknown) => {
-    console.error(error instanceof Error ? error.stack ?? error.message : error);
+    reportError(error);
     process.exitCode = 1;
   });
 }

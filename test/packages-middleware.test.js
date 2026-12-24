@@ -67,7 +67,7 @@ test('proxy runtime is nodejs and middleware defaults to edge', () => {
     parsed: true,
   });
   assert.equal(edge.runtime, 'edge');
-  assert.match(edge.notes.join(' '), /replaces it with proxy/);
+  assert.match(edge.notes.join(' '), /in favor of proxy/);
 
   const nodeMiddleware = describeBoundary({
     kind: 'middleware',
