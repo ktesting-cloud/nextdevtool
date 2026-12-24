@@ -61,7 +61,7 @@ function describeTarget(server: VisualizerServer): string {
   if (!server.target) {
     return '   Next dev server: none found on ports 3000-3010. Showing the static scan.\n   If yours uses another port, pass --target http://localhost:<port>.';
   }
-  const how = server.target.source === 'flag' ? 'from --target' : 'from port probe';
+  const how = server.target.source === 'flag' ? 'from --target' : 'found automatically';
   if (!server.target.reachable) {
     return `   Next dev server: ${server.target.url} is not answering. Showing the static scan until it starts.`;
   }

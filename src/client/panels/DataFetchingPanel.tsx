@@ -18,7 +18,8 @@ import { EmptyState, Panel, SearchField } from '../components/ui';
 
 function cellClass(column: DataColumn): string {
   if (column === 'line') return 'w-14 px-2 py-1 text-right align-top tabular-nums text-slate-700';
-  if (column === 'file' || column === 'url') return 'px-2 py-1 align-top break-all font-mono text-slate-600';
+  if (column === 'file') return 'px-2 py-1 align-top break-all font-mono text-slate-600';
+  if (column === 'url') return 'min-w-24 px-2 py-1 align-top break-all font-mono text-slate-600';
   if (column === 'call') return 'px-2 py-1 align-top font-medium text-slate-900';
   return 'px-2 py-1 align-top text-slate-700';
 }
