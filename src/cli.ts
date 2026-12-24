@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 import path from 'node:path';
-import fs from 'fs-extra';
 import { Command } from 'commander';
 import nextEnv from '@next/env';
+import { pathExists, readJson } from './files.js';
 import { discoverWorkspace, selectWorkspaceApp } from './analyzer/workspace.js';
 import { diffSnapshots } from './analyzer/snapshotDiff.js';
 import { generateSnapshot } from './analyzer/projectIndex.js';
@@ -43,7 +43,7 @@ function parsePort(value: string): number {
 async function resolvePackageVersion(): Promise<string> {
   try {
     const pkgPath = path.resolve(import.meta.dirname, '..', 'package.json');
-    const pkg = (await fs.readJson(pkgPath)) as { version?: string };
+    const pkg = (await readJson(pkgPath)) as { version?: string };
     return pkg.version ?? '0.0.0';
   } catch {
     return '0.0.0';
@@ -71,9 +71,9 @@ function describeTarget(server: VisualizerServer): string {
 
 async function readSnapshotFile(file: string): Promise<unknown> {
   const resolved = path.resolve(file);
-  if (!(await fs.pathExists(resolved))) throw new Error(`Snapshot file not found: ${resolved}`);
+  if (!(await pathExists(resolved))) throw new Error(`Snapshot file not found: ${resolved}`);
   try {
-    return await fs.readJson(resolved) as unknown;
+    return await readJson(resolved) as unknown;
   } catch {
     throw new Error(`${resolved} is not valid JSON. Create it with nextdevtool --json.`);
   }

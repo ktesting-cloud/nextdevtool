@@ -1,7 +1,8 @@
 import path from 'node:path';
-import fs from 'fs-extra';
+import fs from 'node:fs/promises';
 import { glob } from 'glob';
 import { parse } from 'yaml';
+import { pathExists, readJson } from '../files.js';
 import { isWithin, normalizePath } from './importResolver.js';
 
 interface Manifest {
@@ -34,7 +35,7 @@ export interface Workspace {
 async function manifestAt(directory: string): Promise<Manifest | null> {
   const file = path.join(directory, 'package.json');
   try {
-    return await fs.readJson(file) as Manifest;
+    return await readJson(file) as Manifest;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new Error(`Could not read ${file}`, { cause: error });
@@ -59,7 +60,7 @@ async function classify(directory: string, root: string, manifest: Manifest, wor
   const declared = runtime || Boolean(manifest.devDependencies?.next || manifest.optionalDependencies?.next);
   const nextScript = Object.values(manifest.scripts ?? {}).some((script) => typeof script === 'string' && NEXT_COMMAND.test(script));
   const nextConfig = (await Promise.all(['js', 'mjs', 'cjs', 'ts', 'mts'].map((ext) =>
-    fs.pathExists(path.join(directory, `next.config.${ext}`))))).some(Boolean);
+    pathExists(path.join(directory, `next.config.${ext}`))))).some(Boolean);
   const folders = ['app', 'pages', 'src/app', 'src/pages'];
   const hasRouter = (await Promise.all(folders.map((folder) =>
     fs.stat(path.join(directory, folder)).then((stat) => stat.isDirectory(), () => false)))).some(Boolean);
@@ -80,7 +81,7 @@ async function classify(directory: string, root: string, manifest: Manifest, wor
 
 async function patternsAt(directory: string, manifest: Manifest | null): Promise<string[]> {
   const pnpm = path.join(directory, 'pnpm-workspace.yaml');
-  if (await fs.pathExists(pnpm)) {
+  if (await pathExists(pnpm)) {
     const contents: unknown = parse(await fs.readFile(pnpm, 'utf8'));
     if (contents && typeof contents === 'object' && 'packages' in contents && Array.isArray(contents.packages)) {
       return contents.packages.filter((item): item is string => typeof item === 'string');
@@ -139,9 +140,9 @@ function otherFramework(manifest: Manifest): string | undefined {
 }
 
 async function missingManifestMessage(directory: string): Promise<string> {
-  if (!(await fs.pathExists(directory))) return `Folder not found: ${directory}`;
+  if (!(await pathExists(directory))) return `Folder not found: ${directory}`;
   for (let current = path.dirname(directory); path.dirname(current) !== current; current = path.dirname(current)) {
-    if (await fs.pathExists(path.join(current, 'package.json'))) {
+    if (await pathExists(path.join(current, 'package.json'))) {
       return `No package.json found in ${directory}\n  The project folder above it is ${current}. Run nextdevtool there.`;
     }
   }
