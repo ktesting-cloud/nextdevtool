@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import { Hono } from 'hono';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { compress } from 'hono/compress';
 import { streamSSE } from 'hono/streaming';
 import open from 'open';
 import type { DevServerHint, DevServerStatus, ProjectSnapshot, VisualizerOptions, VisualizerServer } from '../types.js';
@@ -10,11 +11,14 @@ import { redactSnapshotEnv } from '../ui/env.js';
 import { SnapshotWatcher } from '../watcher/snapshotWatcher.js';
 import { startLiveFeed, type LiveFeed } from './liveFeed.js';
 import { listenOnFreePort } from './listen.js';
-import { normalizeTargetUrl, resolveDevServerTarget } from './resolveTarget.js';
+import { assertAllowedTarget, DEFAULT_PROBE_PORTS, resolveDevServerTarget, runningDevPort } from './resolveTarget.js';
 import { readTryPayload } from './tryProxy.js';
+import { joinSections, patchBetween, sectionsOf, type SnapshotSections } from './snapshotSections.js';
 import { dashboardProtection, readBoundedText } from './security.js';
 
 const MAX_TRY_RESPONSE = 100_000;
+const MAX_TRY_HEADERS = 100;
+const MAX_TRY_HEADER_LENGTH = 4_000;
 const MAX_TRY_REQUEST = 256 * 1024;
 
 function emptyTargetStatus(): DevServerStatus {
@@ -31,6 +35,11 @@ function toTargetStatus(hint: DevServerHint | null): DevServerStatus {
   };
 }
 
+/** Header lines in the order fetch reports them. Each Set-Cookie stays on its own line. */
+function responseHeaders(headers: Headers): [string, string][] {
+  return [...headers].slice(0, MAX_TRY_HEADERS).map(([name, value]) => [name, value.slice(0, MAX_TRY_HEADER_LENGTH)]);
+}
+
 function onceAbort(signal: AbortSignal): Promise<void> {
   if (signal.aborted) {
     return Promise.resolve();
@@ -42,12 +51,17 @@ function onceAbort(signal: AbortSignal): Promise<void> {
 
 export async function startVisualizerServer(options: VisualizerOptions): Promise<VisualizerServer> {
   const { projectRoot, port, host = '127.0.0.1', openBrowser } = options;
-  if (options.targetUrl !== undefined) normalizeTargetUrl(options.targetUrl);
+  if (options.targetUrl !== undefined) assertAllowedTarget(options.targetUrl, options.allowRemoteTarget);
   const watcher = new SnapshotWatcher(projectRoot, options.workspace, options.evaluateConfig === true);
   const app = new Hono();
   let dashboardPort = port;
   app.use('*', dashboardProtection(host, () => dashboardPort, options.authenticatedProxyOrigin));
   const staticDir = path.join(import.meta.dirname, '../public');
+  const probe = async (signal?: AbortSignal) => {
+    const own = await runningDevPort(projectRoot, watcher.getSnapshot()?.nextConfig?.distDir);
+    const ports = own === null ? DEFAULT_PROBE_PORTS : [own, ...DEFAULT_PROBE_PORTS.filter((entry) => entry !== own)];
+    return resolveDevServerTarget(undefined, ports, signal);
+  };
   let target: DevServerHint | null = null;
   let live: LiveFeed | null = null;
 
@@ -57,6 +71,9 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
   } catch {
     indexHtml = null;
   }
+
+  app.use('/api/snapshot', compress());
+  app.use('/assets/*', compress());
 
   app.get('/api/snapshot', (c) => {
     const snapshot = watcher.getSnapshot();
@@ -70,7 +87,7 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
     if (options.targetUrl !== undefined) {
       target = await resolveDevServerTarget(options.targetUrl);
     } else if (!target?.reachable) {
-      target = await resolveDevServerTarget(undefined);
+      target = await probe();
     }
     return toTargetStatus(target);
   };
@@ -111,6 +128,7 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
     }
 
     try {
+      const started = performance.now();
       const response = await fetch(url, {
         method: payload.method,
         headers: payload.headers,
@@ -123,6 +141,8 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
         url: `${url.origin}${url.pathname}${url.search}`,
         status: response.status,
         statusText: response.statusText,
+        durationMs: Math.round(performance.now() - started),
+        headers: responseHeaders(response.headers),
         body: text,
         ...(truncated ? { truncated: true } : {}),
       });
@@ -135,21 +155,29 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
   app.get('/api/events', (c) => {
     return streamSSE(c, async (stream) => {
       let chain: Promise<void> = Promise.resolve();
-      const send = (event: string, data: unknown) => {
+      const sendRaw = (event: string, data: string) => {
         chain = chain
           .then(async () => {
             if (stream.aborted || c.req.raw.signal.aborted) {
               return;
             }
-            await stream.writeSSE({ event, data: JSON.stringify(data) });
+            await stream.writeSSE({ event, data });
           })
           .catch(() => {
             // The browser closed the event stream.
           });
       };
+      const send = (event: string, data: unknown) => sendRaw(event, JSON.stringify(data));
 
+      // `have` is the snapshot the page fetched already. Later events carry only
+      // the sections that changed, because a full snapshot can be several megabytes.
+      const have = c.req.query('have');
+      let sent: SnapshotSections | null = null;
       const stopSnapshot = watcher.onSnapshot((snapshot: ProjectSnapshot) => {
-        send('snapshot', redactSnapshotEnv(snapshot));
+        const sections = sectionsOf(snapshot);
+        if (sent) sendRaw('snapshot-patch', patchBetween(sent, sections));
+        else if (snapshot.generatedAt !== have) sendRaw('snapshot', joinSections(sections));
+        sent = sections;
       });
       const stopError = watcher.onError((error: Error) => {
         send('server-error', { message: error.message });
@@ -185,7 +213,7 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
   });
 
   try {
-    const [resolved] = await Promise.all([resolveDevServerTarget(options.targetUrl), watcher.start()]);
+    const [resolved] = await Promise.all([options.targetUrl === undefined ? probe() : resolveDevServerTarget(options.targetUrl), watcher.start()]);
     target = resolved;
   } catch (error) {
     await watcher.dispose();
@@ -197,7 +225,7 @@ export async function startVisualizerServer(options: VisualizerOptions): Promise
     projectRoot,
     distDir: watcher.getSnapshot()?.nextConfig?.distDir ?? '.next',
     explicit: options.targetUrl !== undefined,
-    rediscover: (signal) => resolveDevServerTarget(undefined, undefined, signal),
+    rediscover: probe,
     ...(options.mcpPollIntervalMs !== undefined ? { pollIntervalMs: options.mcpPollIntervalMs } : {}),
     ...(options.logPollIntervalMs !== undefined ? { logIntervalMs: options.logPollIntervalMs } : {}),
   });

@@ -5,7 +5,7 @@
 - The default dashboard binds to loopback, checks the request host and browser origin, and serves API responses with caching disabled. Keep access limited to trusted developers. The snapshot, Next.js errors, and dev logs can contain project-specific information.
 - The remote dashboard mode expects an authenticated HTTPS reverse proxy that preserves the configured public `Host`. Keep the dashboard listener private to that proxy. The proxy is responsible for user authentication and TLS.
 - Use `--evaluate-config` only for trusted projects. Next.js configuration can execute project code and load environment files. Source-only mode is the default and reports environment variable names and read locations.
-- Connect only to a trusted Next.js dev server. The API Explorer sends requests using values you enter. The live feed restricts local log reads to the selected project’s expected Next.js development log. Requests, proxied responses, and MCP responses have size limits.
+- Connect only to a trusted Next.js dev server. `--target` accepts servers on this computer. `--allow-remote-target` lifts that limit, and anyone who can open the dashboard can then send requests to that server through it. The API Explorer sends requests using values you enter. The live feed restricts local log reads to the selected project’s expected Next.js development log. Requests, proxied responses, and MCP responses have size limits.
 
 ## Pre-release verification
 
@@ -24,4 +24,4 @@ Review the package contents and test the packed CLI in a clean setup. Dependency
 
 ## Reporting
 
-Report suspected vulnerabilities privately to the repository maintainer. Include the affected version, the behavior observed, and why it matters. Redact credentials, tokens, and unnecessary customer data.
+Report suspected vulnerabilities privately to the package maintainer listed on npm. Include the affected version, the behavior observed, and why it matters. Redact credentials, tokens, and unnecessary customer data.

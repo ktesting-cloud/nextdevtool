@@ -19,6 +19,11 @@ export function boundaryLabel(boundary: ComponentBoundary): string {
   return 'Server';
 }
 
+/** Explains a Client label on a file that has no `'use client'` of its own. */
+export function boundaryHint(info: { renderKind?: ComponentRenderKind; directives?: SourceDirectives }): string | undefined {
+  return info.renderKind === 'client' && !info.directives?.useClient ? "No 'use client' here. Only client files import it." : undefined;
+}
+
 export function boundaryTone(boundary: ComponentBoundary): 'green' | 'amber' | 'neutral' {
   if (boundary === 'client') return 'green';
   if (boundary === 'use cache') return 'amber';

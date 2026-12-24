@@ -165,7 +165,7 @@ test('oxc scan resolves aliases and exports and reads directives', async () => {
     assert.equal(updatedCard.renderKind, 'client');
     assert.equal(updatedCard.directives.useClient, true);
     assert.ok(updatedCard.dependencies.includes('component:src/ui/Button.tsx'));
-    assert.equal(byFile(updated.componentGraph.nodes, 'src/ui/Button.tsx').renderKind, 'server');
+    assert.equal(byFile(updated.componentGraph.nodes, 'src/ui/Button.tsx').renderKind, 'client');
 
     const parsedBeforeExports = index.parsedFiles.length;
     const pkgPath = path.join(root, 'package.json');

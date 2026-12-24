@@ -19,7 +19,14 @@ export function Sidebar(props: {
           {props.projectName}
         </p>
         <div class="mt-2 hidden flex-wrap items-center gap-1.5 sm:flex">
-          <Show when={props.live}>
+          <Show
+            when={props.live}
+            fallback={
+              <span class="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600" title="No running dev server is connected">
+                Static scan
+              </span>
+            }
+          >
             <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
               Live
             </span>

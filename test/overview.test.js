@@ -247,9 +247,9 @@ test('overview tables keep env values out and include live status when a feed is
   assert.equal(row(overview.components, 'Client').value, '1');
   assert.equal(row(overview.components, 'Server').value, '2');
   assert.equal(row(overview.components, 'Links').value, '2');
-  assert.equal(row(overview.components, 'use client').value, '1');
-  assert.equal(row(overview.components, 'use cache').value, '1');
-  assert.equal(row(overview.packages, 'Listed').value, '2');
+  assert.equal(row(overview.components, "Files with 'use client', routes included").value, '1');
+  assert.equal(row(overview.components, "Files with 'use cache'").value, '1');
+  assert.equal(row(overview.packages, 'In package.json').value, '2');
   assert.equal(row(overview.packages, 'Runtime').value, '4');
   assert.equal(row(overview.packages, 'Dev').value, '1');
   assert.equal(row(overview.env, 'Total').value, '3');
@@ -260,14 +260,14 @@ test('overview tables keep env values out and include live status when a feed is
   assert.equal(row(overview.middleware, 'Total').value, '2');
   assert.equal(row(overview.middleware, 'Global').value, '1');
   assert.equal(row(overview.middleware, 'Route-scoped').value, '1');
-  assert.equal(row(overview.middleware, 'With matchers').value, '1');
+  assert.equal(row(overview.middleware, 'Files with matchers').value, '1');
   assert.equal(row(overview.middleware, 'Rewrites').value, '1');
   assert.equal(row(overview.middleware, 'Matchers').value, '/admin/:path*');
   assert.equal(row(overview.network, 'Runtime').value, 'Unavailable');
   assert.equal(row(overview.network, 'REST').value, '1');
   assert.equal(row(overview.network, 'With URL').value, '1');
-  assert.equal(row(overview.assets, 'Files').value, '2');
-  assert.equal(row(overview.assets, 'Size').value, '1.5 KB');
+  assert.equal(row(overview.assets, 'Public files').value, '2');
+  assert.equal(row(overview.assets, 'Public size').value, '1.5 KB');
   assert.equal(row(overview.assets, 'Images').value, '2 · 1.5 KB');
   assert.equal(row(overview.pages, 'Static').value, '1');
   assert.equal(row(overview.pages, 'Static generated').value, '1');
@@ -289,7 +289,7 @@ test('overview tables keep env values out and include live status when a feed is
   assert.equal(row(overview.live, 'Updated').value, '2026-12-14T11:05:00.000Z');
   assert.equal(row(overview.live, 'App routes').value, '1');
   assert.equal(row(overview.live, 'Pages routes').value, '0');
-  assert.equal(row(overview.live, 'Errors').value, '1');
+  assert.equal(row(overview.live, 'Browser errors').value, '1');
   assert.equal(row(overview.live, 'Notice').value, 'compiled');
   assert.equal(row(overview.live, 'Log file').value, '/tmp/next.log');
 
@@ -303,9 +303,9 @@ test('overview tables keep env values out and include live status when a feed is
   assert.equal(components.detail, '1 client · 2 server');
   assert.equal(packages.detail, '4 runtime · 1 dev');
   assert.equal(env.detail, '2 exposed · 1 server');
-  assert.equal(middleware.detail, '1 global · 1 route · 1 matchers');
+  assert.equal(middleware.detail, '1 global · 1 route · 1 matcher');
   assert.equal(liveRow.count, '1');
-  assert.equal(liveRow.detail, '1 errors');
+  assert.equal(liveRow.detail, '1 browser errors · 0 log errors · 0 compilation issues');
 
   const encoded = JSON.stringify(overview);
   assert.doesNotMatch(encoded, /SECRET_TOKEN/);
@@ -319,7 +319,7 @@ test('overview tables keep env values out and include live status when a feed is
 
 test('the overview panel renders compact tables and leaves the published version alone', async () => {
   const pkg = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.0.0');
+  assert.equal(pkg.version, '2.1.0');
 
   const panel = await readFile(path.join(repoRoot, 'src/client/panels/OverviewPanel.tsx'), 'utf8');
   assert.match(panel, /<table/);
@@ -330,7 +330,7 @@ test('the overview panel renders compact tables and leaves the published version
   assert.doesNotMatch(panel, /MetaGrid/);
 
   const app = await readFile(path.join(repoRoot, 'src/client/App.tsx'), 'utf8');
-  assert.match(app, /<OverviewPanel snapshot=\{current\(\)\} live=\{live\(\)\} onOpen=\{setSection\} \/>/);
+  assert.match(app, /<OverviewPanel snapshot=\{current\(\)\} live=\{live\(\)\} logs=\{logs\(\)\} onOpen=\{setSection\} \/>/);
 
   const ui = await readFile(path.join(repoRoot, 'src/client/components/ui.tsx'), 'utf8');
   assert.doesNotMatch(ui, /function MetaGrid/);

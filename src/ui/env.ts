@@ -1,4 +1,5 @@
 import type { EnvReadSide, EnvVariableInfo } from '../types.js';
+import { matchesSearch } from './format.js';
 
 export type { EnvReadSide };
 
@@ -61,4 +62,8 @@ export function redactSnapshotEnv<T extends { envVariables: readonly EnvReadDraf
     ...snapshot,
     envVariables: publishEnvVariables(snapshot.envVariables),
   } as T;
+}
+
+export function filterEnvVariables(rows: readonly EnvVariableInfo[], query: string): EnvVariableInfo[] {
+  return rows.filter((row) => matchesSearch(query, [row.name, `${row.file}:${row.line}`]));
 }

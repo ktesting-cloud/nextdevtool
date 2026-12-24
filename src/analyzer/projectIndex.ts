@@ -1,7 +1,8 @@
 import path from 'node:path';
 import fs from 'fs-extra';
-import { glob } from 'glob';
+import { escape as escapeGlob, glob } from 'glob';
 import type { PackageUse, ProjectSnapshot } from '../types.js';
+import { buildDirectory, isIgnoredSource } from './ignoredPaths.js';
 import { ImportResolver, normalizePath } from './importResolver.js';
 import {
   analyzeNextConfig,
@@ -12,6 +13,7 @@ import {
   loadProjectMetadata,
   readPackageJson,
   type ProjectMetadata,
+  type StyleSource,
 } from './projectScanner.js';
 import { parseSource, type ScannedModule } from './sourceFacts.js';
 import type { Workspace } from './workspace.js';
@@ -26,6 +28,7 @@ const IGNORE = [
   '**/.git/**',
   '**/*.d.ts',
 ];
+const STYLE_FILE = /\.(?:css|scss|sass|less)$/;
 const SOURCE_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
 
 export type FileChange = 'add' | 'change' | 'unlink';
@@ -54,6 +57,7 @@ export class ProjectIndex {
   private readonly modules = new Map<string, ScannedModule>();
   private readonly resolver: ImportResolver;
   private metadata: ProjectMetadata | null = null;
+  private styles: StyleSource[] = [];
 
   constructor(projectRoot: string, private readonly options: ProjectIndexOptions = {}) {
     this.projectRoot = projectRoot;
@@ -64,6 +68,7 @@ export class ProjectIndex {
   async coldScan(): Promise<ProjectSnapshot> {
     const started = performance.now();
     const initialParseCount = this.parsedFiles.length;
+    this.metadata = await loadProjectMetadata(this.projectRoot, this.options.evaluateConfig);
     const files = await this.listSourceFiles();
     for (let offset = 0; offset < files.length; offset += 32) {
       const batch = files.slice(offset, offset + 32);
@@ -73,7 +78,7 @@ export class ProjectIndex {
       }
     }
     await this.resolveImports(this.modules.values());
-    this.metadata = await loadProjectMetadata(this.projectRoot, this.options.evaluateConfig);
+    this.styles = await this.readStyles();
     return this.materialize(started, 'initial', initialParseCount);
   }
 
@@ -95,6 +100,7 @@ export class ProjectIndex {
       if (!this.isSourceFile(absolute)) continue;
 
       const hadModule = this.modules.has(absolute);
+      if (!hadModule && this.resolver.isAppSource(absolute) && isIgnoredSource(relative, this.buildDir())) continue;
       if (!hadModule && !this.resolver.isAppSource(absolute)) {
         if (kind === 'add') importsNeedResolution = true;
         continue;
@@ -124,7 +130,39 @@ export class ProjectIndex {
       await this.resolveImports(changed);
     }
     if (this.options.workspace) this.pruneSharedImports();
+    if ([...paths.keys()].some((file) => STYLE_FILE.test(file))) this.styles = await this.readStyles();
     return this.materialize(started, 'update', initialParseCount);
+  }
+
+  private buildDir(): string | undefined {
+    return buildDirectory(this.metadata?.nextConfig.distDir);
+  }
+
+  /** Stylesheets of the app and of the shared packages it imports. They can name public files in `url()`. */
+  private async readStyles(): Promise<StyleSource[]> {
+    if (!this.metadata?.assets.files.length) return [];
+    const shared = new Set<string>();
+    for (const mod of this.modules.values()) {
+      const owner = mod.workspacePackage ? this.resolver.sharedPackage(mod.absolutePath) : undefined;
+      if (owner) shared.add(owner.directory);
+    }
+    const lists = await Promise.all([this.root, ...shared].map((cwd) => glob('**/*.{css,scss,sass,less}', {
+      cwd,
+      absolute: true,
+      nodir: true,
+      ignore: this.ignoredGlobs(cwd),
+    })));
+    const files = [...new Set(lists.flat())];
+    const styles = await Promise.all(files.map(async (absolute): Promise<StyleSource[]> => {
+      const source = await fs.readFile(absolute, 'utf8').catch(() => '');
+      return source.includes('url(') ? [{ file: this.toRelative(normalizePath(absolute)), source }] : [];
+    }));
+    return styles.flat();
+  }
+
+  private ignoredGlobs(cwd: string): string[] {
+    const buildDir = cwd === this.root ? this.buildDir() : undefined;
+    return buildDir ? [...IGNORE, `${escapeGlob(buildDir)}/**`] : IGNORE;
   }
 
   private async listSourceFiles(): Promise<string[]> {
@@ -136,7 +174,7 @@ export class ProjectIndex {
       cwd: this.root,
       absolute: true,
       nodir: true,
-      ignore: [...IGNORE, ...otherPackages],
+      ignore: [...this.ignoredGlobs(this.root), ...otherPackages],
     });
     return matches.map(normalizePath)
       .filter((file) => this.resolver.isAppSource(file) && this.isSourceFile(file))
@@ -230,6 +268,7 @@ export class ProjectIndex {
     }
     const modules = [...this.modules.values()];
     const snapshot = buildSnapshotFromModules(this.projectRoot, modules, this.metadata, {
+      styles: this.styles,
       ...(this.options.renderedByLimit !== undefined ? { renderedByLimit: this.options.renderedByLimit } : {}),
     });
     if (this.options.workspace && this.options.workspace.packages.length > 1) {

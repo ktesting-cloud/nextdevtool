@@ -337,6 +337,17 @@ function consumePagesStatement(
 ): void {
   const stmt = asNode(statement);
   if (!stmt) return;
+  if (stmt.type === 'TryStatement') {
+    for (const inner of asArray(asNode(stmt.block)?.body)) consumePagesStatement(inner, ctx, shared, methods);
+    walkNode(stmt.handler, ctx, shared);
+    walkNode(stmt.finalizer, ctx, shared);
+    return;
+  }
+  const allowed = allowedByGuard(stmt, ctx.requestName);
+  if (allowed.length) {
+    for (const method of allowed) if (!methods.has(method)) methods.set(method, []);
+    return;
+  }
   const branched = methodBranch(stmt, ctx.requestName);
   if (branched) {
     for (const method of branched.methods) {
@@ -740,9 +751,46 @@ function methodsInTest(test: unknown, requestName: string | undefined): HttpMeth
   return method ? [method] : [];
 }
 
-function methodFromBinary(node: AstNode, requestName: string | undefined): HttpMethod | undefined {
+/** Methods that pass a guard such as `if (req.method !== 'POST') return res.status(405).end()`. */
+function allowedByGuard(stmt: AstNode, requestName: string | undefined): HttpMethod[] {
+  if (stmt.type !== 'IfStatement' || stmt.alternate || !leavesFunction(asNode(stmt.consequent))) return [];
+  return rejectedUnless(stmt.test, requestName);
+}
+
+function leavesFunction(node: AstNode | undefined): boolean {
+  if (node?.type === 'BlockStatement') return leavesFunction(asNode(asArray(node.body).at(-1)));
+  return node?.type === 'ReturnStatement' || node?.type === 'ThrowStatement';
+}
+
+function rejectedUnless(test: unknown, requestName: string | undefined): HttpMethod[] {
+  const node = unwrap(asNode(test));
+  if (!node) return [];
+  if (node.type === 'LogicalExpression' && node.operator === '&&') {
+    const left = rejectedUnless(node.left, requestName);
+    const right = rejectedUnless(node.right, requestName);
+    return left.length && right.length ? uniqueMethods([...left, ...right]) : [];
+  }
+  if (node.type === 'UnaryExpression' && node.operator === '!') {
+    const call = unwrap(asNode(node.argument));
+    const callee = call?.type === 'CallExpression' ? unwrap(asNode(call.callee)) : undefined;
+    const list = callee?.type === 'MemberExpression' && memberProperty(callee) === 'includes' ? unwrap(asNode(callee.object)) : undefined;
+    if (list?.type !== 'ArrayExpression' || !isRequestMethod(argNode(call?.arguments, 0), requestName)) return [];
+    const methods = asArray(list.elements).map((element) => httpLiteral(unwrap(asNode(element))));
+    return methods.every((method) => method !== undefined) ? uniqueMethods(methods) : [];
+  }
+  const method = methodFromBinary(node, requestName, ['!==', '!=']);
+  return method ? [method] : [];
+}
+
+function isRequestMethod(node: AstNode | undefined, requestName: string | undefined): boolean {
+  if (node?.type !== 'MemberExpression' || memberProperty(node) !== 'method') return false;
+  const object = identifierName(unwrap(asNode(node.object)));
+  return object !== undefined && (!requestName || object === requestName);
+}
+
+function methodFromBinary(node: AstNode, requestName: string | undefined, operators = ['===', '==']): HttpMethod | undefined {
   if (node.type !== 'BinaryExpression') return;
-  if (node.operator !== '===' && node.operator !== '==') return;
+  if (!operators.includes(node.operator as string)) return;
   const left = unwrap(asNode(node.left));
   const right = unwrap(asNode(node.right));
   const method = httpLiteral(right) ?? httpLiteral(left);

@@ -1,11 +1,12 @@
 import { batch, createMemo, createSignal, For, Show } from 'solid-js';
-import type { ComponentBoundary, ComponentDependencyGraph, ComponentDependencyNode } from '../../types.js';
-import { boundaryLabel, boundaryTone, formatDataCall } from '../../ui/boundary.js';
+import type { ComponentDependencyGraph, ComponentDependencyNode } from '../../types.js';
+import { boundaryHint, boundaryLabel, boundaryTone, formatDataCall } from '../../ui/boundary.js';
 import {
-  COMPONENT_BOUNDARIES,
   componentPage,
   componentRelationships,
-  filterComponents,
+  filterGraphNodes,
+  GRAPH_FILTERS,
+  type GraphFilter,
   type RelationshipDirection,
   otherNames,
 } from '../../ui/componentViews.js';
@@ -23,6 +24,15 @@ function evidenceRows(node: ComponentDependencyNode) {
       total: node.renderedByTotal,
     },
   ].filter((row) => row.values.length);
+}
+
+/** Client or Server for a component. A hook or utility runs wherever it is called, so it shows its kind. */
+function NodeChip(props: { node: ComponentDependencyNode }) {
+  return (
+    <Show when={props.node.kind === 'component'} fallback={<Chip>{props.node.kind === 'hook' ? 'Hook' : 'Utility'}</Chip>}>
+      <Chip tone={boundaryTone(props.node.boundary)} title={boundaryHint(props.node)}>{boundaryLabel(props.node.boundary)}</Chip>
+    </Show>
+  );
 }
 
 function ComponentEvidence(props: { label: string; values: string[]; total?: number | undefined }) {
@@ -43,7 +53,7 @@ function ComponentEvidence(props: { label: string; values: string[]; total?: num
 
 export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyGraph }) {
   const [query, setQuery] = createSignal('');
-  const [boundary, setBoundary] = createSignal<ComponentBoundary | 'all'>('all');
+  const [boundary, setBoundary] = createSignal<GraphFilter>('all');
   const [selectedId, setSelectedId] = createSignal<string>();
   const [listPage, setListPage] = createSignal(1);
   const [relationsPage, setRelationsPage] = createSignal(1);
@@ -52,7 +62,7 @@ export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyG
   const nodes = createMemo(() => [...props.graph.nodes].sort((a, b) =>
     b.dependents.length - a.dependents.length || a.exportedName.localeCompare(b.exportedName) || a.file.localeCompare(b.file)));
   const byId = createMemo(() => new Map(props.graph.nodes.map((node) => [node.id, node])));
-  const matches = createMemo(() => filterComponents(nodes(), boundary(), query()));
+  const matches = createMemo(() => filterGraphNodes(nodes(), boundary(), query()));
   const choices = createMemo(() => componentPage(matches(), listPage(), 25));
   const selected = createMemo(() => {
     const id = selectedId();
@@ -86,14 +96,14 @@ export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyG
         <>
           <select
             class={fieldClass}
-            aria-label="Filter components by boundary"
+            aria-label="Filter files by type"
             value={boundary()}
             onChange={(event) => batch(() => {
-              setBoundary(event.currentTarget.value as ComponentBoundary | 'all');
+              setBoundary(event.currentTarget.value as GraphFilter);
               resetList();
             })}
           >
-            <For each={COMPONENT_BOUNDARIES}>{(item) => <option value={item.id}>{item.label}</option>}</For>
+            <For each={GRAPH_FILTERS}>{(item) => <option value={item.id}>{item.label}</option>}</For>
           </select>
           <input
             type="search"
@@ -124,7 +134,7 @@ export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyG
                     >
                       <span class="flex items-center gap-2">
                         <span class="min-w-0 flex-1 truncate text-sm font-medium text-slate-900">{node.exportedName}</span>
-                        <Chip tone={boundaryTone(node.boundary)}>{boundaryLabel(node.boundary)}</Chip>
+                        <NodeChip node={node} />
                       </span>
                       <span class="mt-0.5 block truncate text-xs text-slate-500" title={node.file}>{node.file}</span>
                     </button>
@@ -154,7 +164,7 @@ export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyG
                             <span class="text-xs text-slate-500" title={node().names?.join(', ')}>{others()}</span>
                           )}
                         </Show>
-                        <Chip tone={boundaryTone(node().boundary)}>{boundaryLabel(node().boundary)}</Chip>
+                        <NodeChip node={node()} />
                       </div>
                       <p class="mt-1 break-all font-mono text-xs text-slate-600">{node().file}</p>
                     </div>
@@ -179,7 +189,7 @@ export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyG
                           <tr>
                             <th scope="col" class="px-3 py-2 font-semibold">Component</th>
                             <th scope="col" class="px-3 py-2 font-semibold">Relationship</th>
-                            <th scope="col" class="px-3 py-2 font-semibold">Boundary</th>
+                            <th scope="col" class="px-3 py-2 font-semibold">Type</th>
                             <th scope="col" class="px-3 py-2 font-semibold">Source file</th>
                           </tr>
                         </thead>
@@ -195,7 +205,7 @@ export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyG
                                   >{row.node.exportedName}</button>
                                 </th>
                                 <td class="whitespace-nowrap px-3 py-2 text-slate-700">{row.direction === 'imports' ? 'Imports' : 'Imported by'}</td>
-                                <td class="whitespace-nowrap px-3 py-2"><Chip tone={boundaryTone(row.node.boundary)}>{boundaryLabel(row.node.boundary)}</Chip></td>
+                                <td class="whitespace-nowrap px-3 py-2"><NodeChip node={row.node} /></td>
                                 <td class="break-all px-3 py-2 font-mono text-slate-600">{row.node.file}</td>
                               </tr>
                             )}

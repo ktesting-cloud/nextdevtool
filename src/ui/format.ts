@@ -54,3 +54,9 @@ export function summarizeLayout(root: AppLayoutNode | undefined): LayoutSummary 
   for (const slot of root.slots) visit(slot);
   return summary;
 }
+
+/** True when any field contains the search text, ignoring case. An empty search matches every row. */
+export function matchesSearch(query: string, fields: readonly (string | undefined)[]): boolean {
+  const text = query.trim().toLowerCase();
+  return !text || fields.some((field) => field?.toLowerCase().includes(text));
+}

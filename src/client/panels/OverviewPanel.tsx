@@ -4,6 +4,11 @@ import type { OverviewCountRow, OverviewKvRow } from '../../ui/overview.js';
 import { buildOverview } from '../../ui/overview.js';
 import type { SectionId } from '../../ui/sections.js';
 
+/** Lets a long path wrap after a separator instead of in the middle of a name. */
+function PathText(props: { text: string }) {
+  return <For each={props.text.split(/(?<=[\\/])/)}>{(part) => <>{part}<wbr /></>}</For>;
+}
+
 function KvTable(props: { title: string; rows: OverviewKvRow[] }) {
   return (
     <section class="mb-2 w-full break-inside-avoid overflow-hidden rounded-md border border-slate-200 bg-white" aria-label={props.title}>
@@ -18,7 +23,7 @@ function KvTable(props: { title: string; rows: OverviewKvRow[] }) {
                 <th class="w-[44%] px-2 py-1 text-left align-top font-medium text-slate-500" scope="row">
                   {row.label}
                 </th>
-                <td class="break-all px-2 py-1 align-top text-slate-900">{row.value}</td>
+                <td class="px-2 py-1 align-top text-slate-900 [overflow-wrap:anywhere]"><PathText text={row.value} /></td>
               </tr>
             )}
           </For>
@@ -72,8 +77,8 @@ function CountTable(props: { rows: OverviewCountRow[]; onOpen: (section: Section
   );
 }
 
-export function OverviewPanel(props: { snapshot: ProjectSnapshot; live: LiveMcpSnapshot | null; onOpen: (section: SectionId) => void }) {
-  const model = createMemo(() => buildOverview(props.snapshot, props.live));
+export function OverviewPanel(props: { snapshot: ProjectSnapshot; live: LiveMcpSnapshot | null; logs: string[]; onOpen: (section: SectionId) => void }) {
+  const model = createMemo(() => buildOverview(props.snapshot, props.live, props.logs));
   const tables = createMemo(() => {
     const current = model();
     const next: { title: string; rows: OverviewKvRow[] }[] = [{ title: 'Project', rows: current.project }];

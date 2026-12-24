@@ -1,6 +1,6 @@
 {
   "name": "nextdevtool",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "CLI dev tool to inspect and optimize Next.js projects",
   "type": "module",
   "bin": {
@@ -15,6 +15,7 @@
     "prepare": "npm run build",
     "start": "node dist/cli.js",
     "test": "npm run build && node --test test/*.test.js",
+    "test:package": "node test/package-smoke.js",
     "audit:release": "npm audit --audit-level=moderate"
   },
   "keywords": [
@@ -29,10 +30,6 @@
   ],
   "author": "Nandeeswaran",
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/ktesting-cloud/nextdevtool.git"
-  },
   "engines": {
     "node": ">=22.12.0"
   },

@@ -1103,8 +1103,20 @@ function literalBoolean(node: AstNode | undefined): boolean | undefined {
 
 function noteAssetLiteral(node: AstNode, facts: SourceFacts, lineAt: LineLookup): void {
   const value = assetLiteralValue(node);
-  if (value === undefined || !mightReferencePublic(value)) return;
-  const line = lineAt(nodeStart(node));
+  if (value !== undefined) {
+    addAssetLiteral(value, lineAt(nodeStart(node)), facts);
+    return;
+  }
+  // `${BASE_URL}/logo.png` names a public file after the part known only at runtime.
+  if (node.type !== 'TemplateLiteral' || !Array.isArray(node.quasis)) return;
+  for (const quasi of (node.quasis as AstNode[]).slice(1)) {
+    const tail = (quasi.value as { cooked?: unknown } | undefined)?.cooked;
+    if (typeof tail === 'string' && tail.startsWith('/')) addAssetLiteral(tail, lineAt(nodeStart(quasi)), facts);
+  }
+}
+
+function addAssetLiteral(value: string, line: number, facts: SourceFacts): void {
+  if (!mightReferencePublic(value)) return;
   if (facts.assetLiterals.some((item) => item.line === line && item.value === value)) return;
   facts.assetLiterals.push({ value, line });
 }

@@ -2,6 +2,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import chokidar, { type FSWatcher } from 'chokidar';
 import type { Workspace } from '../analyzer/workspace.js';
+import { buildDirectory, isIgnoredPath } from '../analyzer/ignoredPaths.js';
 import { isWithin } from '../analyzer/importResolver.js';
 import { isAppMetadataFile } from '../analyzer/projectScanner.js';
 import { ProjectIndex, type FileChange } from '../analyzer/projectIndex.js';
@@ -16,15 +17,6 @@ type SnapshotEvents = {
 };
 
 type EventKeys = keyof SnapshotEvents;
-
-const WATCH_IGNORED = [
-  '**/node_modules/**',
-  '**/.next/**',
-  '**/dist/**',
-  '**/out/**',
-  '**/.git/**',
-  '**/coverage/**',
-];
 
 function createTypedEmitter() {
   const emitter = new EventEmitter();
@@ -48,7 +40,7 @@ function isRelevantChange(relativePath: string): boolean {
   if (relativePath === 'package.json' || relativePath.endsWith('/package.json')) return true;
   if (/(^|\/)tsconfig.*\.json$/.test(relativePath) || relativePath.endsWith('jsconfig.json')) return true;
   if (relativePath.startsWith('public/') || relativePath.startsWith('.env') || relativePath.includes('/.env')) return true;
-  if (isAppMetadataFile(relativePath)) return true;
+  if (isAppMetadataFile(relativePath) || /\.(?:css|scss|sass|less)$/.test(relativePath)) return true;
   return /(^|\/)next\.config\./.test(relativePath);
 }
 
@@ -87,7 +79,7 @@ export class SnapshotWatcher {
     this.watcher = chokidar.watch(this.watchPaths, {
       ignoreInitial: true,
       followSymlinks: false,
-      ignored: WATCH_IGNORED,
+      ignored: (file: string) => this.isIgnored(file),
       awaitWriteFinish: {
         stabilityThreshold: 200,
         pollInterval: 50,
@@ -135,6 +127,18 @@ export class SnapshotWatcher {
     const watcher = this.watcher;
     this.watcher = null;
     await watcher?.close();
+  }
+
+  private isIgnored(file: string): boolean {
+    const absolute = path.resolve(file);
+    const relativeTo = (root: string) => path.relative(root, absolute).split(path.sep).join('/');
+    if (isWithin(this.projectRoot, absolute)) {
+      return isIgnoredPath(relativeTo(this.projectRoot), buildDirectory(this.currentSnapshot?.nextConfig?.distDir));
+    }
+    // The app can import a shared package from its built dist folder, so only
+    // installed packages and Next.js output are skipped there.
+    const owner = this.watchPaths.find((root) => isWithin(root, absolute));
+    return owner !== undefined && relativeTo(owner).split('/').some((segment) => segment === 'node_modules' || segment === '.next' || segment === '.git');
   }
 
   private onWatch(event: string, filePath: string): void {

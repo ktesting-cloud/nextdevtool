@@ -285,7 +285,7 @@ test('the server boots when the dev server probe finds nothing required', async 
   }
 });
 
-test('cli help names nextdevtool and keeps version 2.0.0', async () => {
+test('cli help names nextdevtool and keeps version 2.1.0', async () => {
   const help = runCli(['--help']);
   const [helpCode] = await once(help.child, 'exit');
   const helpOutput = help.output();
@@ -298,7 +298,7 @@ test('cli help names nextdevtool and keeps version 2.0.0', async () => {
   const version = runCli(['--version']);
   const [versionCode] = await once(version.child, 'exit');
   assert.equal(versionCode, 0);
-  assert.equal(version.output().stdout.trim(), '2.0.0');
+  assert.equal(version.output().stdout.trim(), '2.1.0');
 });
 
 test('cli boots with --target when the dev server is absent', async () => {
