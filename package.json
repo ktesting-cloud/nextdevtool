@@ -1,6 +1,6 @@
 {
   "name": "nextdevtool",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "CLI dev tool to inspect and optimize Next.js projects",
   "type": "module",
   "bin": {
@@ -64,6 +64,9 @@
     "typescript": "^5.9.3",
     "vite": "^8.4.3",
     "vite-plugin-solid": "^2.11.17"
+  },
+  "overrides": {
+    "parse5": "^8.1.1"
   },
   "files": [
     "SECURITY.md",
