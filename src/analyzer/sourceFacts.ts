@@ -2,6 +2,7 @@ import { indexSourceLines, type LineLookup } from './sourceLines.js';
 import path from 'node:path';
 import { parseSync as oxcParseSync, rawTransferSupported, visitorKeys, type Comment, type ParserOptions, type ParseResult } from 'oxc-parser';
 import type { HttpMethod, MiddlewareMatch, MiddlewareUsage, NetworkLibrary, NetworkProtocol, RemotePattern, SourceDirectives } from '../types.js';
+import { emptyCallGraph, MODULE_SCOPE, type CallGraphFacts } from './requestReach.js';
 import { collectApiSurface, type ApiHandlerFact } from './apiSurface.js';
 
 const HTTP_METHODS = new Set<HttpMethod>(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']);
@@ -29,6 +30,10 @@ export interface CallFacts {
   headers: boolean;
   cookies: boolean;
   draftMode: boolean;
+  /** `connection()` from `next/server` or `noStore()` from `next/cache`. */
+  requestTime: boolean;
+  /** A function takes `searchParams`, or reads it from `props`. */
+  searchParams: boolean;
   useSWR: boolean;
   reactQuery: boolean;
   useEffect: boolean;
@@ -110,6 +115,7 @@ export interface SourceFacts {
   revalidateProperties: string[];
   middlewareConfig: MiddlewareConfigFact;
   calls: CallFacts;
+  callGraph: CallGraphFacts;
   importsFrom: {
     swr: boolean;
     reactQuery: boolean;
@@ -167,6 +173,8 @@ export function emptyFacts(): SourceFacts {
       headers: false,
       cookies: false,
       draftMode: false,
+      requestTime: false,
+      searchParams: false,
       useSWR: false,
       reactQuery: false,
       useEffect: false,
@@ -175,6 +183,7 @@ export function emptyFacts(): SourceFacts {
       setCookie: false,
     },
     importsFrom: { swr: false, reactQuery: false },
+    callGraph: emptyCallGraph(),
     pagesApiMethods: [],
     apiHandlers: [],
     outboundCalls: [],
@@ -244,6 +253,7 @@ function factsFromParse(source: string, result: ParseResult): SourceFacts {
     ['draftMode', 'draftMode'],
   ]);
   const dataHookLocals = new Map<string, DataHookBinding>();
+  const requestTimeLocals = new Set<string>();
   for (const entry of result.module.staticImports) {
     const specifier = entry.moduleRequest.value;
     for (const binding of entry.entries) {
@@ -252,6 +262,10 @@ function factsFromParse(source: string, result: ParseResult): SourceFacts {
       const local = binding.localName.value;
       if (imported === 'headers' || imported === 'cookies' || imported === 'draftMode') {
         headerLocals.set(local, imported);
+      }
+      if ((specifier === 'next/server' && imported === 'connection') ||
+          (specifier === 'next/cache' && (imported === 'unstable_noStore' || imported === 'noStore'))) {
+        requestTimeLocals.add(local);
       }
       const dataHook = dataHookBinding(specifier, binding.importName.kind, imported);
       if (dataHook) dataHookLocals.set(local, dataHook);
@@ -268,6 +282,8 @@ function factsFromParse(source: string, result: ParseResult): SourceFacts {
     noteDirective(node, facts);
     noteAssetLiteral(node, facts, lineAt);
     noteCall(node, facts, headerLocals, dataHookLocals, lineAt, scope.component, cache);
+    noteRequestTime(node, facts, requestTimeLocals);
+    noteCallGraph(node, facts, headerLocals, requestTimeLocals, scope.component ?? scope.owner ?? MODULE_SCOPE);
     notePagesMethod(node, facts);
     noteRevalidateProperty(node, facts);
     noteOutbound(node, facts, outbound, lineAt, cache);
@@ -342,6 +358,13 @@ function collectModuleRecords(
     const valueEntries = entry.entries.filter((item) => !item.isType);
     if (entry.entries.length > 0 && valueEntries.length === 0) continue;
     addImport(entry.moduleRequest.value, 'static');
+    for (const item of valueEntries) {
+      const kind = item.importName.kind;
+      facts.callGraph.imports[item.localName.value] = {
+        specifier: entry.moduleRequest.value,
+        imported: kind === 'Default' ? 'default' : kind === 'NamespaceObject' ? '*' : item.importName.name ?? '',
+      };
+    }
   }
 
   for (const entry of result.module.dynamicImports) {
@@ -360,12 +383,22 @@ function collectModuleRecords(
       } else if (entry.exportName.kind === 'Default') {
         exportNames.add('default');
       }
+      const exported = entry.exportName.kind === 'Default' ? 'default' : entry.exportName.name;
+      if (!exported) {
+        if (specifier) facts.callGraph.stars.push(specifier);
+      } else if (specifier) {
+        facts.callGraph.exports[exported] = { specifier, imported: entry.importName.name ?? '*' };
+      } else {
+        facts.callGraph.exports[exported] = entry.localName.name ?? MODULE_SCOPE;
+      }
     }
   }
 }
 
 interface ScanScope {
   component?: string;
+  /** Top-level binding around an unnamed function, as in `const getUser = cache(async () => {})`. */
+  owner?: string;
   functionCache?: string;
   functionNode?: AstNode;
 }
@@ -443,11 +476,16 @@ function scopeForChild(node: AstNode, parent: ScanScope): ScanScope {
     if (fn) next.functionNode = fn;
     return next;
   }
+  if (node.type === 'VariableDeclarator' && !parent.component && !parent.owner && !parent.functionNode) {
+    const id = node.id as AstNode | undefined;
+    if (id?.type === 'Identifier' && typeof id.name === 'string') return { ...parent, owner: id.name };
+  }
   if (isFunctionNode(node)) {
     const name = functionOwnName(node) ?? parent.component;
     const own = leadingCacheDirective(node);
     const next: ScanScope = { functionNode: node };
     if (name) next.component = name;
+    else if (parent.owner) next.owner = parent.owner;
     if (own) next.functionCache = own;
     return next;
   }
@@ -480,12 +518,23 @@ function bindingFunctionName(node: AstNode): string | undefined {
 }
 
 function boundFunction(node: AstNode): AstNode | undefined {
-  if (node.type === 'VariableDeclarator') return unwrap(node.init as AstNode | undefined);
+  if (node.type === 'VariableDeclarator') return wrappedComponent(unwrap(node.init as AstNode | undefined));
   if (node.type === 'AssignmentExpression') return unwrap(node.right as AstNode | undefined);
   if (node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') {
     return unwrap(node.value as AstNode | undefined);
   }
   return undefined;
+}
+
+/** The function inside `memo(...)`, `forwardRef(...)`, or both, so its hooks keep the component name. */
+function wrappedComponent(node: AstNode | undefined): AstNode | undefined {
+  let current = node;
+  while (current?.type === 'CallExpression') {
+    const name = calleeName(unwrap(current.callee as AstNode | undefined));
+    if (name !== 'memo' && name !== 'forwardRef') return node;
+    current = argNode(current.arguments, 0);
+  }
+  return current;
 }
 
 function methodKeyName(node: AstNode): string | undefined {
@@ -580,6 +629,65 @@ function noteDataHook(
   if (header === 'headers' || header === 'cookies' || header === 'draftMode') {
     pushDataCall(facts, start, line, `${header}()`, undefined, null, cache);
   }
+}
+
+/** Request-time APIs that make an App Router page render per request. */
+function noteRequestTime(node: AstNode, facts: SourceFacts, requestTimeLocals: ReadonlySet<string>): void {
+  if (node.type === 'CallExpression') {
+    const callee = node.callee as AstNode | undefined;
+    if (callee?.type === 'Identifier' && typeof callee.name === 'string' && requestTimeLocals.has(callee.name)) {
+      facts.calls.requestTime = true;
+    }
+    return;
+  }
+  if (node.type === 'MemberExpression') {
+    const object = unwrap(node.object as AstNode | undefined);
+    const property = node.property as AstNode | undefined;
+    if (node.computed !== true && object?.type === 'Identifier' && object.name === 'props' &&
+        property?.type === 'Identifier' && property.name === 'searchParams') {
+      facts.calls.searchParams = true;
+    }
+    return;
+  }
+  if (!isFunctionNode(node) || !Array.isArray(node.params)) return;
+  const first = node.params[0] as AstNode | undefined;
+  if (first?.type !== 'ObjectPattern' || !Array.isArray(first.properties)) return;
+  if (first.properties.some((property) => {
+    const item = property as AstNode;
+    return item.type === 'Property' && propertyName(item) === 'searchParams';
+  })) facts.calls.searchParams = true;
+}
+
+/** Record which function calls what, and which function uses a request-time API itself. */
+function noteCallGraph(
+  node: AstNode,
+  facts: SourceFacts,
+  headerLocals: ReadonlyMap<string, string>,
+  requestTimeLocals: ReadonlySet<string>,
+  owner: string,
+): void {
+  let name: string | undefined;
+  if (node.type === 'CallExpression') {
+    const callee = unwrap(node.callee as AstNode | undefined);
+    const member = callee ? memberCallee(callee) : null;
+    if (callee?.type === 'Identifier' && typeof callee.name === 'string') name = callee.name;
+    else if (member && Object.hasOwn(facts.callGraph.imports, member.object)) name = `${member.object}.${member.property}`;
+    if (!name) return;
+    const binding = facts.callGraph.imports[name];
+    const api = headerLocals.has(name) && binding?.specifier === 'next/headers'
+      ? `${headerLocals.get(name)}()`
+      : requestTimeLocals.has(name) ? `${name}()` : undefined;
+    if (api) {
+      if (!Object.hasOwn(facts.callGraph.requestApis, owner)) facts.callGraph.requestApis[owner] = api;
+      return;
+    }
+  } else if (node.type === 'JSXOpeningElement') {
+    const tag = node.name as AstNode | undefined;
+    if (tag?.type === 'JSXIdentifier' && typeof tag.name === 'string' && /^[A-Z]/.test(tag.name)) name = tag.name;
+  }
+  if (!name) return;
+  const calls = Object.hasOwn(facts.callGraph.calls, owner) ? facts.callGraph.calls[owner]! : (facts.callGraph.calls[owner] = []);
+  if (!calls.includes(name)) calls.push(name);
 }
 
 function calleeName(node: AstNode | undefined): string | undefined {
@@ -1885,6 +1993,7 @@ export interface NextConfigLiterals {
   cacheComponents?: boolean;
   partialPrefetching?: boolean;
   distDir?: string;
+  basePath?: string;
   remotePatterns: RemotePattern[];
 }
 
@@ -2056,6 +2165,9 @@ function readConfigObject(object: AstNode, bindings: Map<string, AstNode>): Next
     } else if (key === 'distDir') {
       const directory = literalString(value);
       if (directory) literals.distDir = directory;
+    } else if (key === 'basePath') {
+      const basePath = literalString(value);
+      if (basePath?.startsWith('/')) literals.basePath = basePath;
     } else if (key === 'images') {
       const images = resolveConfigObject(value, bindings, 0);
       if (images) literals.remotePatterns = readRemotePatternList(images, bindings);

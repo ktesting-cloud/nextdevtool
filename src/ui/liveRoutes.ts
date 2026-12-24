@@ -1,5 +1,5 @@
-import type { LiveRouteLists, ProjectSnapshot } from '../types.js';
-import { formatDynamicSegment } from './routes.js';
+import type { AppMetadataFile, LiveRouteLists, ProjectSnapshot } from '../types.js';
+import { formatDynamicSegment, interceptedRoutePath, joinRoute } from './routes.js';
 
 export interface RouteComparison {
   router: 'app' | 'pages';
@@ -8,14 +8,25 @@ export interface RouteComparison {
   status: 'confirmed' | 'source-only' | 'live-only';
 }
 
+/** Metadata files served at a fixed URL. Icons and social images get a generated suffix. */
+const METADATA_URL: Partial<Record<AppMetadataFile['kind'], string>> = {
+  robots: 'robots.txt',
+  sitemap: 'sitemap.xml',
+  manifest: 'manifest.webmanifest',
+};
+
 function normalizeRoute(value: string): string | undefined {
   const trimmed = value.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return undefined;
-  return '/' + trimmed.split('/').filter(Boolean).map(formatDynamicSegment).join('/');
+  let route = '/';
+  for (const segment of trimmed.split('/').filter(Boolean)) {
+    route = interceptedRoutePath(route, segment) ?? joinRoute(route, formatDynamicSegment(segment));
+  }
+  return route;
 }
 
 export function compareLiveRoutes(
-  snapshot: Pick<ProjectSnapshot, 'routes' | 'apiEndpoints'>,
+  snapshot: Pick<ProjectSnapshot, 'routes' | 'apiEndpoints'> & { assets?: Pick<ProjectSnapshot['assets'], 'appMetadata'> },
   live: LiveRouteLists,
 ): RouteComparison[] {
   const routes = new Map<string, RouteComparison>();
@@ -39,6 +50,10 @@ export function compareLiveRoutes(
   }
   for (const endpoint of snapshot.apiEndpoints) {
     if (endpoint.source === 'pages-api') record('pages', endpoint.path, endpoint.file);
+  }
+  for (const item of snapshot.assets?.appMetadata ?? []) {
+    const name = item.generateSitemaps ? undefined : METADATA_URL[item.kind];
+    if (name) record('app', joinRoute(item.segment, name), item.file);
   }
   for (const path of live.appRouter) record('app', path);
   for (const path of live.pagesRouter) record('pages', path);

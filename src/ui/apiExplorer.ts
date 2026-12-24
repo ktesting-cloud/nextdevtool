@@ -65,14 +65,15 @@ export function fillRoutePath(path: string, params: Readonly<Record<string, stri
  * Build the try request from fields the source proved.
  * Server actions and handlers with no named method are not sent.
  */
-export function buildTryDraft(endpoint: ApiEndpointInfo, values: TryFieldValues): TryDraft | null {
+export function buildTryDraft(endpoint: ApiEndpointInfo, values: TryFieldValues, basePath = ''): TryDraft | null {
   const method = endpoint.methods[0];
   if (!method || !endpoint.path || endpoint.source === 'server-action') return null;
   const pathParams = inputsOf(endpoint, 'path');
   const paramValues: Record<string, string> = {};
   for (const input of pathParams) paramValues[input.name] = values.path[input.name] ?? '';
-  const filled = fillRoutePath(endpoint.path, paramValues);
-  if (!filled) return null;
+  const routePath = fillRoutePath(endpoint.path, paramValues);
+  if (!routePath) return null;
+  const filled = basePath && routePath === '/' ? basePath : `${basePath}${routePath}`;
 
   const params = new URLSearchParams();
   for (const input of inputsOf(endpoint, 'query')) {
@@ -148,9 +149,9 @@ export function buildTryDraft(endpoint: ApiEndpointInfo, values: TryFieldValues)
 }
 
 /** A GET of the route path. This does not claim the source exports GET. */
-export function buildGetDraft(endpoint: ApiEndpointInfo, values: TryFieldValues): TryDraft | null {
+export function buildGetDraft(endpoint: ApiEndpointInfo, values: TryFieldValues, basePath = ''): TryDraft | null {
   if (!endpoint.path || endpoint.source === 'server-action') return null;
-  return buildTryDraft({ ...endpoint, methods: ['GET'] }, values);
+  return buildTryDraft({ ...endpoint, methods: ['GET'] }, values, basePath);
 }
 
 export function inputsOf(endpoint: ApiEndpointInfo, source: ApiInput['source']): ApiInput[] {

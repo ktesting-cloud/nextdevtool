@@ -58,7 +58,7 @@ export function describeBoundary(input: {
       notes.push('Missing a proxy or default export.');
     }
   } else {
-    notes.push('Deprecated middleware file. Next.js 16 replaces it with proxy.');
+    notes.push('Next.js 16 deprecates this file name in favor of proxy.');
     if (location === 'other') notes.push('Next.js reads middleware at the project root or in src.');
     if (parsed && !input.exportNames.includes('middleware') && !input.exportNames.includes('default')) {
       notes.push('Missing a middleware or default export.');

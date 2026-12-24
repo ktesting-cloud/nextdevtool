@@ -39,7 +39,7 @@ function sortEndpoints(endpoints: ApiEndpointInfo[]): ApiEndpointInfo[] {
   });
 }
 
-export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: string }) {
+export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: string; basePath?: string | undefined }) {
   const listed = createMemo(() => sortEndpoints(props.endpoints.filter(isListedEndpoint)));
   const [search, setSearch] = createSignal('');
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
@@ -69,9 +69,11 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
       .catch(() => setTarget({ url: null, source: 'none', mcpReachable: false, reachable: false }));
   });
 
+  // A memo compares by value, so a new snapshot with the same endpoint keeps the typed fields and the response.
+  const activeId = createMemo(() => selected()?.id);
   createEffect(
     on(
-      () => selected()?.id,
+      activeId,
       () => {
         setValues(emptyTryValues());
         setResult(null);
@@ -347,8 +349,8 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
                               <button
                                 type="button"
                                 class="rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-60"
-                                disabled={sending() || buildTryDraft(endpoint(), values()) === null}
-                                onClick={() => void sendRequest(buildTryDraft(endpoint(), values()))}
+                                disabled={sending() || buildTryDraft(endpoint(), values(), props.basePath) === null}
+                                onClick={() => void sendRequest(buildTryDraft(endpoint(), values(), props.basePath))}
                               >
                                 {sending() ? 'Sending…' : 'Send'}
                               </button>
@@ -356,8 +358,8 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
                                 <button
                                   type="button"
                                   class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 disabled:opacity-60"
-                                  disabled={sending() || buildGetDraft(endpoint(), values()) === null}
-                                  onClick={() => void sendRequest(buildGetDraft(endpoint(), values()))}
+                                  disabled={sending() || buildGetDraft(endpoint(), values(), props.basePath) === null}
+                                  onClick={() => void sendRequest(buildGetDraft(endpoint(), values(), props.basePath))}
                                 >
                                   Send GET
                                 </button>

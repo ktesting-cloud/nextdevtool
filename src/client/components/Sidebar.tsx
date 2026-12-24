@@ -14,7 +14,7 @@ export function Sidebar(props: {
   return (
     <aside class="sticky top-0 flex h-screen w-[4.5rem] shrink-0 flex-col border-r border-slate-200 bg-slate-50 sm:w-60">
       <div class="border-b border-slate-200 px-3 py-4 sm:px-4">
-        <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">nextdevtool</p>
+        <p class="truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">nextdevtool</p>
         <p class="mt-1 truncate text-sm font-semibold text-slate-900" title={props.projectName}>
           {props.projectName}
         </p>

@@ -64,7 +64,7 @@ export function App() {
                     <RoutesPanel routes={current().routes} layout={current().appLayoutTree} />
                   </Match>
                   <Match when={section() === 'pages'}>
-                    <PagesPanel routes={current().routes} layout={current().appLayoutTree} />
+                    <PagesPanel count={current().pages.length} routes={current().routes} layout={current().appLayoutTree} />
                   </Match>
                   <Match when={section() === 'layout'}>
                     <LayoutPanel root={current().appLayoutTree} />
@@ -85,7 +85,7 @@ export function App() {
                     <NetworkPanel calls={current().network.calls} />
                   </Match>
                   <Match when={section() === 'api'}>
-                    <ApiPanel endpoints={current().apiEndpoints} projectRoot={current().projectRoot} />
+                    <ApiPanel endpoints={current().apiEndpoints} projectRoot={current().projectRoot} basePath={current().nextConfig?.basePath} />
                   </Match>
                   <Match when={section() === 'middleware'}>
                     <MiddlewarePanel snapshot={current().middleware} />

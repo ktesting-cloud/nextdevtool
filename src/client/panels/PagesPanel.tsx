@@ -1,7 +1,7 @@
 import type { AppLayoutNode, RouteInfo } from '../../types.js';
 import { RouteTree } from '../components/RouteTree';
 
-export function PagesPanel(props: { routes: RouteInfo[]; layout: AppLayoutNode | undefined }) {
+export function PagesPanel(props: { routes: RouteInfo[]; layout: AppLayoutNode | undefined; count: number }) {
   return (
     <RouteTree
       title="Pages"
@@ -9,6 +9,7 @@ export function PagesPanel(props: { routes: RouteInfo[]; layout: AppLayoutNode |
       routes={props.routes}
       layout={props.layout}
       segmentConfig
+      count={props.count}
     />
   );
 }

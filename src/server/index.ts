@@ -10,7 +10,7 @@ import { redactSnapshotEnv } from '../ui/env.js';
 import { SnapshotWatcher } from '../watcher/snapshotWatcher.js';
 import { startLiveFeed, type LiveFeed } from './liveFeed.js';
 import { listenOnFreePort } from './listen.js';
-import { resolveDevServerTarget } from './resolveTarget.js';
+import { normalizeTargetUrl, resolveDevServerTarget } from './resolveTarget.js';
 import { readTryPayload } from './tryProxy.js';
 import { dashboardProtection, readBoundedText } from './security.js';
 
@@ -42,6 +42,7 @@ function onceAbort(signal: AbortSignal): Promise<void> {
 
 export async function startVisualizerServer(options: VisualizerOptions): Promise<VisualizerServer> {
   const { projectRoot, port, host = '127.0.0.1', openBrowser } = options;
+  if (options.targetUrl !== undefined) normalizeTargetUrl(options.targetUrl);
   const watcher = new SnapshotWatcher(projectRoot, options.workspace, options.evaluateConfig === true);
   const app = new Hono();
   let dashboardPort = port;

@@ -334,7 +334,7 @@ test('cli boots with --target when the dev server is absent', async () => {
 
     const stdout = cli.output().stdout;
     assert.match(stdout, new RegExp(`Port ${blocker.port} is busy`));
-    assert.match(stdout, /Next dev server: http:\/\/127\.0\.0\.1:9 \(from --target; MCP unavailable\)/);
+    assert.match(stdout, /Next dev server: http:\/\/127\.0\.0\.1:9 is not answering/);
     const url = stdout.match(/running at (http:\/\/127\.0\.0\.1:\d+)/);
     assert.ok(url);
     const status = await fetch(`${url[1]}/api/target`);
