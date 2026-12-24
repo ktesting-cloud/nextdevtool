@@ -1,6 +1,6 @@
 import { batch, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ComponentBoundary, ComponentInfo } from '../../types.js';
-import { boundaryLabel, boundaryTone, componentBoundary } from '../../ui/boundary.js';
+import { boundaryHint, boundaryLabel, boundaryTone, componentBoundary } from '../../ui/boundary.js';
 import { normalizePath } from '../../ui/format.js';
 import { COMPONENT_BOUNDARIES, componentPage, filterComponents, otherNames } from '../../ui/componentViews.js';
 import { ComponentPager } from '../components/ComponentPager';
@@ -82,7 +82,7 @@ export function ComponentsPanel(props: { components: ComponentInfo[] }) {
                             </Show>
                           </span>
                           <span class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                            <Chip tone={boundaryTone(componentBoundary(component))}>
+                            <Chip tone={boundaryTone(componentBoundary(component))} title={boundaryHint(component)}>
                               {boundaryLabel(componentBoundary(component))}
                             </Chip>
                             <span class="break-all">{component.file}</span>

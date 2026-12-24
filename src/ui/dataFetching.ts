@@ -1,4 +1,5 @@
 import type { CacheFunctionSite, DataFetchSite } from '../types.js';
+import { matchesSearch } from './format.js';
 
 const METHOD_SUFFIX = / (GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)$/;
 
@@ -78,4 +79,18 @@ export function cacheFunctionCell(row: CacheFunctionSite, column: CacheFunctionC
   if (column === 'directive') return row.directive ?? '';
   if (column === 'cacheLife') return row.cacheLife ?? '';
   return row.cacheTag ?? '';
+}
+
+export function filterDataCalls(calls: readonly DataFetchSite[], query: string): DataFetchSite[] {
+  return calls.filter((call) => matchesSearch(query, [
+    `${call.file}:${call.line}`,
+    ...DATA_COLUMNS.filter((column) => column !== 'file' && column !== 'line').map((column) => dataCell(call, column)),
+  ]));
+}
+
+export function filterCacheFunctions(rows: readonly CacheFunctionSite[], query: string): CacheFunctionSite[] {
+  return rows.filter((row) => matchesSearch(query, [
+    `${row.file}:${row.line}`,
+    ...CACHE_FUNCTION_COLUMNS.filter((column) => column !== 'file' && column !== 'line').map((column) => cacheFunctionCell(row, column)),
+  ]));
 }

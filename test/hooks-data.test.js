@@ -247,5 +247,5 @@ test('hooks and data fetching panels are compact tables', async () => {
   assert.doesNotMatch(dataPanel, /Status|Timing|Unavailable/);
 
   const pkg = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.0.0');
+  assert.equal(pkg.version, '2.1.0');
 });

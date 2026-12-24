@@ -49,10 +49,24 @@ export function EmptyState(props: { children: JSX.Element }) {
   return <p class="text-sm text-slate-500">{props.children}</p>;
 }
 
-export function Chip(props: { tone?: ChipTone | undefined; children: JSX.Element }) {
+export function SearchField(props: { label: string; placeholder: string; value: string; onSearch: (value: string) => void }) {
+  return (
+    <input
+      type="search"
+      class={fieldClass}
+      aria-label={props.label}
+      placeholder={props.placeholder}
+      value={props.value}
+      onInput={(event) => props.onSearch(event.currentTarget.value)}
+    />
+  );
+}
+
+export function Chip(props: { tone?: ChipTone | undefined; title?: string | undefined; children: JSX.Element }) {
   return (
     <span
       class={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold tracking-wide ${TONES[props.tone ?? 'neutral']}`}
+      title={props.title}
     >
       {props.children}
     </span>

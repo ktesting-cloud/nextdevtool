@@ -112,7 +112,7 @@ export function NetworkPanel(props: { calls: NetworkCall[] }) {
                       onClick={() => setSelectedId(call.id)}
                     >
                       <span class="flex w-full min-w-0 items-center gap-2">
-                        <Chip tone={protocolTone(call.protocol)}>{call.method ?? PROTOCOL_LABEL[call.protocol]}</Chip>
+                        <Chip tone={protocolTone(call.protocol)}>{methodOrProtocol(call)}</Chip>
                         <span class="truncate text-sm font-medium text-slate-900">{call.url ?? 'Dynamic'}</span>
                       </span>
                       <span class="w-full truncate text-xs text-slate-500">

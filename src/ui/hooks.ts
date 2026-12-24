@@ -1,4 +1,5 @@
 import type { HookCallSite } from '../types.js';
+import { matchesSearch } from './format.js';
 
 export const HOOK_COLUMNS = ['name', 'file', 'line', 'component'] as const;
 
@@ -24,4 +25,8 @@ export function hookCell(hook: HookCallSite, column: HookColumn): string {
   if (column === 'file') return hook.file;
   if (column === 'line') return String(hook.line);
   return hook.component ?? '';
+}
+
+export function filterHooks(hooks: readonly HookCallSite[], query: string): HookCallSite[] {
+  return hooks.filter((hook) => matchesSearch(query, [hook.name, `${hook.file}:${hook.line}`, hook.component]));
 }

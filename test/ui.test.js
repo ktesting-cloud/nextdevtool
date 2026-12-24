@@ -77,7 +77,7 @@ test('formatting helpers keep route and asset labels stable', () => {
 
 test('the vite client is a Solid dashboard covering every panel', async () => {
   const pkg = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.0.0');
+  assert.equal(pkg.version, '2.1.0');
   assert.equal(pkg.dependencies.react, undefined);
   assert.equal(pkg.dependencies['react-dom'], undefined);
   assert.equal(pkg.devDependencies['solid-js'] !== undefined, true);
@@ -151,7 +151,7 @@ test('the vite client is a Solid dashboard covering every panel', async () => {
   assert.match(snapshot, /addEventListener\('mcp'/);
   assert.match(snapshot, /addEventListener\('log'/);
   assert.match(bundle, /Route comparison/);
-  assert.match(bundle, /Live errors/);
+  assert.match(bundle, /Browser errors/);
   assert.match(bundle, /Live logs/);
 
   const routesPanel = await readFile(path.join(repoRoot, 'src/client/panels/RoutesPanel.tsx'), 'utf8');

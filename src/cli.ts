@@ -20,6 +20,7 @@ interface CliOptions {
   authenticatedProxyOrigin?: string;
   open?: boolean;
   target?: string;
+  allowRemoteTarget?: boolean;
   app?: string;
   listApps?: boolean;
   json?: boolean;
@@ -58,7 +59,7 @@ function reportError(error: unknown): void {
 
 function describeTarget(server: VisualizerServer): string {
   if (!server.target) {
-    return '   Next dev server: none detected. Showing the static scan.';
+    return '   Next dev server: none found on ports 3000-3010. Showing the static scan.\n   If yours uses another port, pass --target http://localhost:<port>.';
   }
   const how = server.target.source === 'flag' ? 'from --target' : 'from port probe';
   if (!server.target.reachable) {
@@ -93,7 +94,8 @@ async function main() {
     .option('-H, --host <host>', 'Host to bind the server to', '127.0.0.1')
     .option('--authenticated-proxy-origin <url>', 'HTTPS origin of an authenticated reverse proxy in front of the dashboard')
     .option('-o, --open', 'Open the visualizer in your default browser', false)
-    .option('-t, --target <url>', 'Next.js dev server URL. When omitted, ports 3000-3010 are probed as a hint')
+    .option('-t, --target <url>', 'Next.js dev server URL. When omitted, the project\'s running dev server and ports 3000-3010 are tried')
+    .option('--allow-remote-target', 'Accept a --target on another machine. The API explorer sends requests to it')
     .option('--list-apps', 'List Next.js apps in the workspace')
     .option('--app <name-or-path>', 'Select a Next.js app by package name or workspace-relative path')
     .option('--json', 'Write a source-only snapshot to stdout without starting the dashboard')
@@ -158,6 +160,7 @@ async function main() {
       };
       if (options.target !== undefined) {
         serverOptions.targetUrl = options.target;
+        serverOptions.allowRemoteTarget = options.allowRemoteTarget === true;
       }
 
       let server: VisualizerServer | null = null;

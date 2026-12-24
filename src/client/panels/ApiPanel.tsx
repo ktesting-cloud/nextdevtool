@@ -17,6 +17,8 @@ interface TryResult {
   url?: string;
   status?: number;
   statusText?: string;
+  durationMs?: number;
+  headers?: [string, string][];
   body?: string;
   truncated?: boolean;
 }
@@ -45,8 +47,9 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [target, setTarget] = createSignal<DevServerStatus | null>(null);
   const [values, setValues] = createSignal<TryFieldValues>(emptyTryValues());
-  const [sending, setSending] = createSignal(false);
-  const [result, setResult] = createSignal<TryResult | null>(null);
+  const [sendingId, setSendingId] = createSignal<string | null>(null);
+  // The last response of each handler, so moving between handlers does not lose it.
+  const [results, setResults] = createSignal<Record<string, TryResult>>({});
 
   const filtered = createMemo(() => {
     const term = search().trim().toLowerCase();
@@ -69,16 +72,14 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
       .catch(() => setTarget({ url: null, source: 'none', mcpReachable: false, reachable: false }));
   });
 
-  // A memo compares by value, so a new snapshot with the same endpoint keeps the typed fields and the response.
+  // A memo compares by value, so a new snapshot with the same endpoint keeps the typed fields.
   const activeId = createMemo(() => selected()?.id);
+  const result = () => results()[activeId() ?? ''];
+  const sending = () => sendingId() !== null;
   createEffect(
     on(
       activeId,
-      () => {
-        setValues(emptyTryValues());
-        setResult(null);
-        setSending(false);
-      },
+      () => setValues(emptyTryValues()),
     ),
   );
 
@@ -89,9 +90,10 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
   async function sendRequest(draft: TryDraft | null) {
     const endpoint = selected();
     const current = target();
-    if (!endpoint || !current?.reachable || !current.url || !draft) return;
-    setSending(true);
-    setResult(null);
+    if (!endpoint || !current?.reachable || !current.url || !draft || sending()) return;
+    const { id } = endpoint;
+    const setResult = (value: TryResult) => setResults((all) => ({ ...all, [id]: value }));
+    setSendingId(id);
     try {
       const response = await fetch('/api/try', {
         method: 'POST',
@@ -103,7 +105,7 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
     } catch (error) {
       setResult({ error: error instanceof Error ? error.message : 'Request failed.' });
     } finally {
-      setSending(false);
+      setSendingId(null);
     }
   }
 
@@ -247,7 +249,7 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
                         when={serverUp()}
                         fallback={
                           <div class="mt-3">
-                            <p class="text-sm text-slate-700">No dev server is up.</p>
+                            <p class="text-sm text-slate-700">No dev server is up. If yours uses a port outside 3000-3010, restart nextdevtool with --target.</p>
                             <Show when={target()?.url}>
                               <p class="mt-1 break-all font-mono text-xs text-slate-500">Checked {target()?.url}.</p>
                             </Show>
@@ -352,7 +354,7 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
                                 disabled={sending() || buildTryDraft(endpoint(), values(), props.basePath) === null}
                                 onClick={() => void sendRequest(buildTryDraft(endpoint(), values(), props.basePath))}
                               >
-                                {sending() ? 'Sending…' : 'Send'}
+                                {sendingId() === endpoint().id ? 'Sending…' : 'Send'}
                               </button>
                               <Show when={endpoint().methods[0] && endpoint().methods[0] !== 'GET'}>
                                 <button
@@ -382,10 +384,27 @@ export function ApiPanel(props: { endpoints: ApiEndpointInfo[]; projectRoot: str
                               <Show when={typeof payload().status === 'number'}>
                                 <p class="text-sm text-slate-900">
                                   {payload().status} {payload().statusText ?? ''}
+                                  <Show when={payload().durationMs !== undefined}>
+                                    <span class="ml-2 tabular-nums text-slate-500">{payload().durationMs} ms</span>
+                                  </Show>
                                 </p>
                                 <Show when={payload().url}>
                                   <p class="mt-1 break-all font-mono text-xs text-slate-500">Sent to {payload().url}</p>
                                 </Show>
+                              </Show>
+                              <Show when={payload().headers?.length}>
+                                <details class="mt-2 rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                                  <summary class="cursor-pointer font-semibold text-slate-800">Response headers ({payload().headers?.length})</summary>
+                                  <ul class="mt-2 space-y-1 font-mono">
+                                    <For each={payload().headers}>
+                                      {([name, value]) => (
+                                        <li class="[overflow-wrap:anywhere]">
+                                          <span class="text-slate-500">{name}:</span> {value}
+                                        </li>
+                                      )}
+                                    </For>
+                                  </ul>
+                                </details>
                               </Show>
                               <Show when={payload().body}>
                                 <pre class="mt-2 max-h-64 overflow-auto rounded-lg bg-slate-50 p-3 text-xs">{formatBody(payload().body ?? '')}</pre>

@@ -1,3 +1,4 @@
+import { matchesSearch } from './format.js';
 import type { AppLayoutNode, RouteInfo, SegmentConfig, SourceDirectives } from '../types.js';
 
 /**
@@ -30,10 +31,16 @@ const FILE_KIND_RANK: Record<string, number> = {
   template: 1,
   error: 2,
   loading: 3,
-  default: 4,
-  page: 5,
-  route: 6,
+  'not-found': 4,
+  forbidden: 5,
+  unauthorized: 6,
+  default: 7,
+  page: 8,
+  route: 9,
+  'global-error': 10,
+  'global-not-found': 11,
 };
+const OTHER_FILE_RANK = 12;
 
 const SOURCE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs'] as const;
 
@@ -286,7 +293,7 @@ function compareNodes(left: RouteTreeNode, right: RouteTreeNode): number {
 }
 
 function compareFiles(left: RouteTreeFile, right: RouteTreeFile): number {
-  const rank = (FILE_KIND_RANK[left.kind] ?? 7) - (FILE_KIND_RANK[right.kind] ?? 7);
+  const rank = (FILE_KIND_RANK[left.kind] ?? OTHER_FILE_RANK) - (FILE_KIND_RANK[right.kind] ?? OTHER_FILE_RANK);
   return rank || compareName(left.file, right.file);
 }
 
@@ -486,4 +493,15 @@ export function layoutsAbove(root: RouteTreeNode, fileId: string): RouteTreeFile
     }
   }
   return layouts;
+}
+
+/** The branches that hold a matching file. A match on a segment's own path keeps its files. */
+export function filterRouteTrees(roots: readonly RouteTreeNode[], query: string): RouteTreeNode[] {
+  if (!query.trim()) return [...roots];
+  return roots.flatMap((node) => {
+    const files = node.files.filter((file) => matchesSearch(query, [file.file, file.kind, node.routePath]));
+    const children = filterRouteTrees(node.children, query);
+    const slots = filterRouteTrees(node.slots, query);
+    return files.length || children.length || slots.length ? [{ ...node, files, children, slots }] : [];
+  });
 }

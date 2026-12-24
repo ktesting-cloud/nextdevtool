@@ -3,6 +3,7 @@ import type { AppLayoutNode, RouteInfo } from '../../types.js';
 import {
   boundaryText,
   countRouteFiles,
+  filterRouteTrees,
   findRouteFile,
   firstRouteFile,
   layoutsAbove,
@@ -12,7 +13,7 @@ import {
   type RouteTreeFile,
   type RouteTreeNode,
 } from '../../ui/routes.js';
-import { EmptyState, Panel } from './ui';
+import { EmptyState, Panel, SearchField } from './ui';
 
 const PATH_TYPES = new Set<RouteTreeNode['type']>(['segment', 'intercept']);
 
@@ -44,9 +45,12 @@ function FileRow(props: {
   );
 }
 
-function TreeNode(props: { node: RouteTreeNode; selectedId: string | null; onSelect: (id: string) => void }) {
+/** Trees above this many files start with only the first level open. */
+const OPEN_TREE_LIMIT = 40;
+
+function TreeNode(props: { node: RouteTreeNode; depth: number; startOpen: boolean; selectedId: string | null; onSelect: (id: string) => void }) {
   const nested = () => props.node.files.length > 0 || props.node.children.length > 0 || props.node.slots.length > 0;
-  const [open, setOpen] = createSignal(true);
+  const [open, setOpen] = createSignal(props.startOpen || props.depth === 0);
 
   return (
     <div role="treeitem" aria-expanded={nested() ? open() : undefined} aria-label={props.node.label}>
@@ -72,10 +76,10 @@ function TreeNode(props: { node: RouteTreeNode; selectedId: string | null; onSel
             {(file) => <FileRow file={file} selected={props.selectedId === file.id} onSelect={props.onSelect} />}
           </For>
           <For each={props.node.children}>
-            {(child) => <TreeNode node={child} selectedId={props.selectedId} onSelect={props.onSelect} />}
+            {(child) => <TreeNode node={child} depth={props.depth + 1} startOpen={props.startOpen} selectedId={props.selectedId} onSelect={props.onSelect} />}
           </For>
           <For each={props.node.slots}>
-            {(slot) => <TreeNode node={slot} selectedId={props.selectedId} onSelect={props.onSelect} />}
+            {(slot) => <TreeNode node={slot} depth={props.depth + 1} startOpen={props.startOpen} selectedId={props.selectedId} onSelect={props.onSelect} />}
           </For>
         </div>
       </Show>
@@ -176,7 +180,10 @@ export function RouteTree(props: {
   /** Shown in the header. Defaults to every file in the tree. */
   count?: number;
 }) {
-  const trees = createMemo(() => routeTrees(props.layout, props.routes));
+  const all = createMemo(() => routeTrees(props.layout, props.routes));
+  const [query, setQuery] = createSignal('');
+  const trees = createMemo(() => filterRouteTrees(all(), query()));
+  const startOpen = () => Boolean(query().trim()) || countRouteFiles(all()) <= OPEN_TREE_LIMIT;
   const [picked, setPicked] = createSignal<string | null>(null);
   const selectedId = createMemo(() => {
     const current = trees();
@@ -186,12 +193,17 @@ export function RouteTree(props: {
   });
 
   return (
-    <Panel title={props.title} description={props.description} count={props.count ?? countRouteFiles(trees())}>
-      <Show when={trees().length > 0} fallback={<EmptyState>No routes detected yet.</EmptyState>}>
+    <Panel
+      title={props.title}
+      description={props.description}
+      count={query().trim() ? countRouteFiles(trees()) : props.count ?? countRouteFiles(all())}
+      controls={<SearchField label={`Search ${props.title.toLowerCase()}`} placeholder="Path or file" value={query()} onSearch={setQuery} />}
+    >
+      <Show when={trees().length > 0} fallback={<EmptyState>{all().length > 0 ? 'No routes match this search.' : 'No routes detected yet.'}</EmptyState>}>
         <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div class="max-h-[36rem] overflow-auto border border-slate-200 bg-white" role="tree" aria-label={props.title}>
             <For each={trees()}>
-              {(node) => <TreeNode node={node} selectedId={selectedId()} onSelect={setPicked} />}
+              {(node) => <TreeNode node={node} depth={0} startOpen={startOpen()} selectedId={selectedId()} onSelect={setPicked} />}
             </For>
           </div>
           <Selection roots={trees()} fileId={selectedId()} segmentConfig={props.segmentConfig === true} />

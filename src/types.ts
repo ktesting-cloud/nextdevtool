@@ -1,7 +1,8 @@
 import type { Server as HttpServer } from 'node:http';
 import type { Workspace } from './analyzer/workspace.js';
 
-export type RouteKind = 'page' | 'api' | 'layout' | 'route' | 'error' | 'loading' | 'default' | 'template';
+export type RouteKind = 'page' | 'api' | 'layout' | 'route' | 'error' | 'loading' | 'default' | 'template'
+  | 'not-found' | 'forbidden' | 'unauthorized' | 'global-error' | 'global-not-found';
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS' | 'HEAD';
 
 export type RouteRenderMode = 'static' | 'ssr' | 'isr' | 'dynamic';
@@ -495,6 +496,8 @@ export interface ApiEndpointInfo {
   source: 'pages-api' | 'app-route' | 'server-action';
   /** HTTP methods the source names. Empty when a pages handler checks none, and for server actions. */
   methods: HttpMethod[];
+  /** The handler does not name the methods it accepts. Not set for server actions. */
+  methodsUnknown?: true;
   /** Server action name. Present only for a server action. */
   action?: string;
   /** `export const runtime` string literal. Omitted when the file does not set one. */
@@ -576,6 +579,12 @@ export interface ProjectSnapshot {
   network: NetworkSnapshot;
 }
 
+/** Top-level snapshot fields that changed since the last event, sent as `snapshot-patch`. */
+export interface SnapshotPatch {
+  set: Partial<ProjectSnapshot>;
+  remove: string[];
+}
+
 export interface DevServerHint {
   url: string;
   source: 'flag' | 'probe';
@@ -647,8 +656,10 @@ export interface VisualizerOptions {
   port: number;
   openBrowser: boolean;
   host?: string;
-  /** Next.js dev server origin. When omitted, ports 3000–3010 are probed. */
+  /** Next.js dev server origin. When omitted, the project's running dev server and ports 3000–3010 are probed. */
   targetUrl?: string;
+  /** Accept a `targetUrl` on another machine. The API explorer then sends requests to it. */
+  allowRemoteTarget?: boolean;
   /** How often to poll `/_next/mcp`. Defaults to 2 seconds. */
   mcpPollIntervalMs?: number;
   /** How often to read new dev-log bytes. Defaults to 500 milliseconds. */

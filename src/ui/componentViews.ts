@@ -21,12 +21,32 @@ export function filterComponents<T extends ComponentInfo & { boundary?: Componen
   ));
 }
 
+export type GraphFilter = ComponentBoundary | 'all' | 'hook' | 'utility';
+
+export const GRAPH_FILTERS: { id: GraphFilter; label: string }[] = [
+  { id: 'all', label: 'All files' },
+  { id: 'server', label: 'Server components' },
+  { id: 'client', label: 'Client components' },
+  { id: 'use cache', label: "'use cache' components" },
+  { id: 'hook', label: 'Hooks' },
+  { id: 'utility', label: 'Utilities' },
+];
+
+/** The graph also holds hooks and utilities. The client and server filters are for components only. */
+export function filterGraphNodes(nodes: readonly ComponentDependencyNode[], filter: GraphFilter, query: string): readonly ComponentDependencyNode[] {
+  if (filter === 'all') return filterComponents(nodes, 'all', query);
+  if (filter === 'hook' || filter === 'utility') return filterComponents(nodes, 'all', query).filter((node) => node.kind === filter);
+  return filterComponents(nodes, filter, query).filter((node) => node.kind === 'component');
+}
+
 /** Other components in the same file, shortened so a row stays on one line. */
 export function otherNames(component: Pick<ComponentInfo, 'names'>, limit = 3): string {
   const others = component.names?.slice(1) ?? [];
   const shown = others.slice(0, limit).join(', ');
   return others.length > limit ? `${shown} +${others.length - limit} more` : shown;
 }
+
+export const ROWS_PER_PAGE = 100;
 
 export function componentPage<T>(items: readonly T[], requested: number, size: number) {
   const pages = Math.max(1, Math.ceil(items.length / size));

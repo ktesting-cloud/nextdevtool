@@ -11,6 +11,7 @@ import type {
   RouteKind,
 } from '../types.js';
 import type { SectionId } from './sections.js';
+import { countLogErrors } from './liveLog.js';
 import { formatBytes, summarizeLayout } from './format.js';
 import { DASHBOARD_SECTIONS, sectionCount } from './sections.js';
 
@@ -43,7 +44,7 @@ export interface OverviewModel {
   live: OverviewKvRow[] | null;
 }
 
-const ROUTE_KINDS: readonly RouteKind[] = ['page', 'api', 'layout', 'route', 'error', 'loading', 'default', 'template'];
+const ROUTE_KINDS: readonly RouteKind[] = ['page', 'api', 'layout', 'route', 'error', 'loading', 'default', 'template', 'not-found', 'forbidden', 'unauthorized', 'global-error', 'global-not-found'];
 
 const KIND_LABEL: Record<RouteKind, string> = {
   page: 'Page',
@@ -54,6 +55,11 @@ const KIND_LABEL: Record<RouteKind, string> = {
   loading: 'Loading',
   default: 'Default',
   template: 'Template',
+  'not-found': 'Not found',
+  forbidden: 'Forbidden',
+  unauthorized: 'Unauthorized',
+  'global-error': 'Global error',
+  'global-not-found': 'Global not found',
 };
 
 const RENDER_MODES = ['static', 'isr', 'ssr', 'dynamic', 'unknown'] as const;
@@ -152,6 +158,10 @@ function sectionRow(section: SectionId, count: number, detail: string): Overview
   return { section, label: sectionLabel(section), count: String(count), detail };
 }
 
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
 function joinCounts(parts: { count: number; label: string }[], includeZeros: boolean): string {
   return parts
     .filter((part) => includeZeros || part.count > 0)
@@ -200,24 +210,24 @@ function configRows(config: ProjectSnapshot['nextConfig']): OverviewKvRow[] {
   return rows;
 }
 
-function liveRows(live: LiveMcpSnapshot | null): OverviewKvRow[] | null {
+function liveRows(live: LiveMcpSnapshot | null, logErrors: number): OverviewKvRow[] | null {
   if (!live) return null;
   const rows = [
     kv('Target', live.targetUrl),
     kv('Updated', live.updatedAt),
     kv('App routes', live.routes.appRouter.length),
     kv('Pages routes', live.routes.pagesRouter.length),
-    kv('Errors', live.errors.length),
+    kv('Browser errors', live.errors.length),
+    kv('Errors in recent server log', logErrors),
+    kv('Compilation issues', live.compilationIssues?.length ?? 'Not reported'),
   ];
   if (live.notice) rows.push(kv('Notice', live.notice));
   if (live.logFilePath) rows.push(kv('Log file', live.logFilePath));
-  if (live.compilationIssues && live.compilationIssues.length > 0) {
-    rows.push(kv('Compilation issues', live.compilationIssues.length));
-  }
   return rows;
 }
 
-export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot | null): OverviewModel {
+export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot | null, logs: readonly string[] = []): OverviewModel {
+  const logErrors = countLogErrors(logs);
   let appRoutes = 0;
   let pagesRoutes = 0;
   let clientRoutes = 0;
@@ -257,31 +267,25 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
   const graphNodes = snapshot.componentGraph.nodes.length;
   const { client, server } = snapshot.componentRuntimeSummary;
 
-  let clientHooks = 0;
-  let serverHooks = 0;
-  for (const hook of snapshot.hooks) {
-    const kind = (hook as { renderKind?: unknown }).renderKind;
-    if (kind === 'client') clientHooks += 1;
-    else if (kind === 'server') serverHooks += 1;
-  }
-
   const components: OverviewKvRow[] = [];
   if (snapshot.components.length > 0) components.push(kv('Components', snapshot.components.length));
   if (client > 0 || server > 0) components.push(kv('Client', client), kv('Server', server));
   addCount(components, 'Hooks', snapshot.hooks.length);
   addCount(components, 'Graph nodes', graphNodes);
   addCount(components, 'Links', links);
-  addCount(components, 'use client', useClient);
-  addCount(components, 'use server', useServer);
-  addCount(components, 'use cache', useCache);
+  addCount(components, "Files with 'use client', routes included", useClient);
+  addCount(components, "Files with 'use server'", useServer);
+  addCount(components, "Files with 'use cache'", useCache);
 
   const { dependencies, devDependencies } = snapshot.packageSummary;
   const peerDependencies = snapshot.packageSummary.peerDependencies ?? 0;
+  const sharedOnly = count(snapshot, 'packages') - new Set(snapshot.packages.map((pkg) => pkg.name)).size;
   const packages: OverviewKvRow[] =
     snapshot.packages.length === 0 && dependencies === 0 && devDependencies === 0 && peerDependencies === 0
       ? []
       : [
-          kv('Listed', snapshot.packages.length),
+          kv('In package.json', snapshot.packages.length),
+          ...(sharedOnly > 0 ? [kv('Shared workspace packages not listed there', sharedOnly)] : []),
           kv('Runtime', dependencies),
           kv('Dev', devDependencies),
           ...(peerDependencies > 0 ? [kv('Peer', peerDependencies)] : []),
@@ -323,7 +327,7 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
       kv('Total', middlewareSummary.total),
       kv('Global', middlewareSummary.global),
       kv('Route-scoped', middlewareSummary.routeScoped),
-      kv('With matchers', middlewareSummary.withMatchers),
+      kv('Files with matchers', middlewareSummary.withMatchers),
     );
     if (snapshot.middleware.items.length > 0) {
       middleware.push(kv('Middleware files', middlewareFiles), kv('Proxy files', proxyFiles));
@@ -445,9 +449,11 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
     }
   }
   const dataFetching: OverviewKvRow[] = [];
+  if (snapshot.dataFetching.calls?.length) dataFetching.push(kv('Calls', snapshot.dataFetching.calls.length));
+  addCount(dataFetching, 'Cached functions', snapshot.dataFetching.cacheFunctions?.length ?? 0);
   if (snapshot.dataFetching.entries.length > 0) {
     dataFetching.push(
-      kv('Entries', snapshot.dataFetching.entries.length),
+      kv('Routes and components with data code', snapshot.dataFetching.entries.length),
       kv('Route targets', routeTargets),
       kv('Component targets', componentTargets),
       kv('Server sources', serverSources),
@@ -474,14 +480,14 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
     remotePatterns.length > 0 ||
     assetSummary.categories.some((category) => category.count > 0);
   if (hasAssets) {
-    assets.push(kv('Files', assetSummary.totalFiles), kv('Size', formatBytes(assetSummary.totalSize)));
+    assets.push(kv('Public files', assetSummary.totalFiles), kv('App metadata files', appMetadata.length), kv('Public size', formatBytes(assetSummary.totalSize)));
     for (const category of assetSummary.categories) {
       if (category.count > 0) assets.push(kv(ASSET_LABEL[category.category], `${category.count} · ${formatBytes(category.size)}`));
     }
     if (assetSummary.favicon) assets.push(kv('Favicon', assetSummary.favicon));
     if (assetSummary.manifest) assets.push(kv('Manifest', assetSummary.manifest));
     if (assetSummary.metadataFiles.length > 0) assets.push(kv('Metadata files', assetSummary.metadataFiles.join(', ')));
-    if (appMetadata.length > 0) assets.push(kv('App metadata', appMetadata.map((file) => file.file).join(', ')));
+    if (appMetadata.length > 0) assets.push(kv('App metadata list', appMetadata.map((file) => file.file).join(', ')));
     if (remotePatterns.length > 0) {
       assets.push(
         kv(
@@ -514,16 +520,9 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
   const componentDetail =
     snapshot.components.length === 0 && client === 0 && server === 0 ? '' : joinCounts([{ count: client, label: 'client' }, { count: server, label: 'server' }], true);
   const graphDetail = graphNodes === 0 ? '' : `${links} links`;
-  const hookDetail =
-    snapshot.hooks.length === 0 || clientHooks + serverHooks === 0
-      ? ''
-      : joinCounts(
-          [
-            { count: clientHooks, label: 'client' },
-            { count: serverHooks, label: 'server' },
-          ],
-          true,
-        );
+  const hookDetail = snapshot.hooks.length === 0
+    ? ''
+    : `${plural(new Set(snapshot.hooks.map((hook) => hook.name)).size, 'different hook')} · ${plural(new Set(snapshot.hooks.map((hook) => hook.file)).size, 'file')}`;
   const listedCalls = snapshot.dataFetching.calls;
   let dynamicCalls = 0;
   let cachedCalls = 0;
@@ -560,7 +559,7 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
   const middlewareDetail =
     middlewareSummary.total === 0
       ? ''
-      : `${middlewareSummary.global} global · ${middlewareSummary.routeScoped} route · ${middlewareSummary.withMatchers} matchers`;
+      : `${middlewareSummary.global} global · ${middlewareSummary.routeScoped} route · ${plural(matchers.length, 'matcher')}`;
   const packageParts = [
     { count: dependencies, label: 'runtime' },
     { count: devDependencies, label: 'dev' },
@@ -587,7 +586,7 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
     project.push(
       kv(kind === 'initial' ? 'Initial scan' : 'Last refresh', `${durationMs} ms`),
       kv('Source files indexed', indexedFiles),
-      kv('Files parsed in this scan', parsedFiles),
+      ...(kind === 'initial' ? [] : [kv('Files changed in last refresh', parsedFiles)]),
     );
   }
   project.push(
@@ -613,7 +612,11 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
     sectionRow('assets', count(snapshot, 'assets'), formatBytes(assetSummary.totalSize)),
   ];
   if (live) {
-    inventory.push(sectionRow('live', count(snapshot, 'live', live), `${live.errors.length} errors`));
+    inventory.push(sectionRow('live', count(snapshot, 'live', live), joinCounts([
+      { count: live.errors.length, label: 'browser errors' },
+      { count: logErrors, label: 'log errors' },
+      { count: live.compilationIssues?.length ?? 0, label: 'compilation issues' },
+    ], true)));
   }
   inventory.push({
     section: null,
@@ -636,6 +639,6 @@ export function buildOverview(snapshot: ProjectSnapshot, live: LiveMcpSnapshot |
     api,
     dataFetching,
     config: configRows(snapshot.nextConfig),
-    live: liveRows(live),
+    live: liveRows(live, logErrors),
   };
 }

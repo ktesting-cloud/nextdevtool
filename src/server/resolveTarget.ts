@@ -1,3 +1,5 @@
+import { open } from 'node:fs/promises';
+import path from 'node:path';
 import type { DevServerHint } from '../types.js';
 
 /** Ports checked only when `--target` is omitted. The result is a hint, not a boot requirement. */
@@ -35,6 +37,34 @@ export function normalizeTargetUrl(input: string): string {
   }
 
   return url.origin;
+}
+
+/** True when the URL can only reach this machine. */
+export function isLoopbackTarget(url: string): boolean {
+  const host = new URL(url).hostname.replace(/\.$/, '');
+  return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || host === '0.0.0.0' || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+export function assertAllowedTarget(input: string, allowRemote = false): void {
+  const url = normalizeTargetUrl(input);
+  if (allowRemote || isLoopbackTarget(url)) return;
+  throw new Error(`${url} is not on this computer, and the API explorer would send requests to it. Add --allow-remote-target if you trust that server.`);
+}
+
+/** Port of the dev server running in this project. Next.js 16 writes it to `<distDir>/dev/lock`. */
+export async function runningDevPort(projectRoot: string, distDir = '.next'): Promise<number | null> {
+  let handle;
+  try {
+    handle = await open(path.resolve(projectRoot, distDir, 'dev', 'lock'), 'r');
+    const { bytesRead, buffer } = await handle.read(Buffer.alloc(4096), 0, 4096, 0);
+    const port = (JSON.parse(buffer.toString('utf8', 0, bytesRead)) as { port?: unknown }).port;
+    return typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+  } catch {
+    // Older Next.js versions write no port, and Windows can refuse to read a held lock.
+    return null;
+  } finally {
+    await handle?.close();
+  }
 }
 
 function isNextResponse(response: Response): boolean {

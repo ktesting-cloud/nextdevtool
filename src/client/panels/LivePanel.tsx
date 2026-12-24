@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { LiveMcpSnapshot, ProjectSnapshot } from '../../types.js';
+import { isLogError, parseLogLine } from '../../ui/liveLog.js';
 import { compareLiveRoutes, type RouteComparison } from '../../ui/liveRoutes.js';
 import { EmptyState, Panel } from '../components/ui';
 
@@ -15,7 +16,7 @@ export function LivePanel(props: { live: LiveMcpSnapshot | null; logs: string[];
       when={props.live}
       fallback={
         <Panel title="Live" description="Routes, errors, and logs from the Next.js dev server.">
-          <EmptyState>No live dev server. Routes, errors, and logs appear when /_next/mcp is reachable.</EmptyState>
+          <EmptyState>No live dev server found. Start next dev, or restart nextdevtool with --target if the server uses a port outside 3000-3010. Routes, errors, and logs appear when /_next/mcp is reachable.</EmptyState>
         </Panel>
       }
     >
@@ -31,6 +32,8 @@ const ROUTE_STATUS: Record<RouteComparison['status'], string> = {
 };
 
 function LiveDevServer(props: { live: LiveMcpSnapshot; logs: string[]; snapshot: ProjectSnapshot }) {
+  const logLines = createMemo(() => props.logs.map(parseLogLine));
+  const logErrors = createMemo(() => logLines().filter(isLogError).length);
   const [routeFilter, setRouteFilter] = createSignal('all');
   const routes = createMemo(() => props.live.routesAvailable === false ? [] : compareLiveRoutes(props.snapshot, props.live.routes));
   const visibleRoutes = createMemo(() => routes().filter((route) => routeFilter() === 'all' || route.status === routeFilter()));
@@ -90,17 +93,22 @@ function LiveDevServer(props: { live: LiveMcpSnapshot; logs: string[]; snapshot:
         </div>
         <div class="min-w-0 rounded-lg border border-slate-200 bg-white p-3">
           <h3 class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            Live errors <span class="tabular-nums">{props.live.errors.length}</span>
+            Browser errors <span class="tabular-nums">{props.live.errors.length}</span>
           </h3>
           <Show
             when={props.live.errors.length > 0}
-            fallback={<p class="mt-2 text-sm text-slate-500">No live errors.</p>}
+            fallback={<p class="mt-2 text-sm text-slate-500">No errors from an open browser page.</p>}
           >
             <ul class="mt-2 flex flex-col gap-2" aria-live="polite">
               <For each={props.live.errors}>
                 {(error) => <li class="break-words text-sm text-red-700">{errorLabel(error)}</li>}
               </For>
             </ul>
+          </Show>
+          <Show when={logErrors() > 0}>
+            <p class="mt-2 text-sm text-red-700">
+              {logErrors()} {logErrors() === 1 ? 'error' : 'errors'} in the recent server log.
+            </p>
           </Show>
           <Show when={props.live.notice}>
             <p class="mt-2 text-xs text-slate-500">{props.live.notice}</p>
@@ -117,7 +125,13 @@ function LiveDevServer(props: { live: LiveMcpSnapshot; logs: string[]; snapshot:
           </Show>
           <Show when={props.logs.length > 0} fallback={<p class="mt-2 text-sm text-slate-500">No log lines yet.</p>}>
             <ol class="mt-2 max-h-48 overflow-auto font-mono text-[11px] leading-5 text-slate-700">
-              <For each={props.logs}>{(line) => <li class="whitespace-pre-wrap break-all">{line}</li>}</For>
+              <For each={logLines()}>
+                {(line) => (
+                  <li class={`whitespace-pre-wrap break-words ${isLogError(line) ? 'text-red-700' : ''}`}>
+                    {[line.time, line.source, line.level, line.message].filter(Boolean).join(' ')}
+                  </li>
+                )}
+              </For>
             </ol>
           </Show>
         </div>

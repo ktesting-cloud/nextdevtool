@@ -6,6 +6,8 @@ import { componentBoundary } from '../ui/boundary.js';
 import { envFileSide, publishEnvVariables } from '../ui/env.js';
 import { dataCallName } from '../ui/dataFetching.js';
 import { findRequestApi, type RequestReach } from './requestReach.js';
+import { indexSourceLines } from './sourceLines.js';
+import { findClientModules } from './clientModules.js';
 import { describeBoundary } from '../ui/middleware.js';
 import { buildPackageGraph, packageNote, packageUsesFromImports, sortPackages } from '../ui/packages.js';
 import {
@@ -624,7 +626,9 @@ function analyzeFetchCalls(facts: SourceFacts, scope: DataFetcherScope): FetchCa
   return calls;
 }
 
-const appSegmentFiles = new Set<AppRouteKind>(['page', 'layout', 'template', 'error', 'loading', 'route', 'default']);
+const appSegmentFiles = new Set<AppRouteKind>(['page', 'layout', 'template', 'error', 'loading', 'route', 'default', 'not-found', 'forbidden', 'unauthorized', 'global-error', 'global-not-found']);
+/** Files that Next.js reads only at the root of the app folder. */
+const ROOT_ONLY_FILES = new Set<AppRouteKind>(['global-error', 'global-not-found']);
 const HTTP_METHOD_ORDER: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'];
 const APP_LAYOUT_FILE_EXTENSIONS = new Set(['.tsx', '.ts', '.jsx', '.js']);
 
@@ -1246,7 +1250,7 @@ async function traverseAppDirectory(
     if (entry.isFile() || entry.isSymbolicLink()) {
       const ext = path.extname(entry.name);
       const kind = path.basename(entry.name, ext) as AppRouteKind;
-      if (APP_LAYOUT_FILE_EXTENSIONS.has(ext) && appSegmentFiles.has(kind)) {
+      if (APP_LAYOUT_FILE_EXTENSIONS.has(ext) && appSegmentFiles.has(kind) && (!ROOT_ONLY_FILES.has(kind) || classification.type === 'root')) {
         const file = path.relative(projectRoot, path.join(dirPath, entry.name)).split(path.sep).join('/');
         files.push({ kind, file });
       }
@@ -1325,11 +1329,19 @@ function appRouteKind(relativePath: string): AppRouteKind | null {
   const rest = stripRouterPrefix(relativePath, ['src/app/', 'app/']);
   if (rest === null || rest.split('/').slice(0, -1).some(shouldIgnoreAppDirectoryEntry)) return null;
   const base = path.posix.basename(rest, path.posix.extname(rest)) as AppRouteKind;
-  return appSegmentFiles.has(base) ? base : null;
+  return appSegmentFiles.has(base) && (!ROOT_ONLY_FILES.has(base) || !rest.includes('/')) ? base : null;
 }
 
 function isSpecialRouteModule(mod: ScannedModule): boolean {
   return isPagesModule(mod.relativePath) || isPagesApiModule(mod.relativePath) || appRouteKind(mod.relativePath) !== null;
+}
+
+/** Files that Next.js loads itself. Pages Router files are included because Next.js also renders them on the server. */
+function isServerEntry(mod: ScannedModule): boolean {
+  if (mod.workspacePackage) return false;
+  return fileRole(mod.relativePath) !== null ||
+    stripRouterPrefix(mod.relativePath, ['src/pages/', 'pages/']) !== null ||
+    appRouteKind(mod.relativePath) !== null;
 }
 
 /**
@@ -1485,7 +1497,7 @@ function collectRenderedRoutes(
   return rendered;
 }
 
-function discoverComponents(modules: ScannedModule[], renderedByLimit = Infinity): ComponentDiscoveryResult {
+function discoverComponents(modules: ScannedModule[], clientModules: ReadonlySet<string>, renderedByLimit = Infinity): ComponentDiscoveryResult {
   const byPath = new Map(modules.map((mod) => [mod.absolutePath, mod]));
   const included = new Map<string, ScannedModule>();
   const queue: ScannedModule[] = [];
@@ -1512,7 +1524,7 @@ function discoverComponents(modules: ScannedModule[], renderedByLimit = Infinity
   for (const mod of included.values()) {
     const ext = path.posix.extname(mod.relativePath);
     const baseName = path.posix.basename(mod.relativePath, ext);
-    const renderKind = detectComponentRenderKind(mod.facts);
+    const renderKind = clientModules.has(mod.absolutePath) ? 'client' : 'server';
     const kind = inferComponentKind(mod, baseName);
     const names = sourceNames(mod, kind, baseName);
     records.push({
@@ -1742,6 +1754,7 @@ function discoverApiEndpoints(modules: ScannedModule[]): ApiEndpointInfo[] {
             source,
             methods: method ? [method] : [],
             request: mergeRequest(pathInputs, handler.inputs),
+            ...(method ? {} : { methodsUnknown: true as const }),
             ...(handler.inputsUnknown ? { inputsUnknown: true } : {}),
             ...(file !== mod.relativePath ? { requestSource: { file, line: handler.line } } : {}),
             ...(origin.line > 0 ? { line: origin.line } : {}),
@@ -1788,10 +1801,10 @@ function collectDirectives(modules: ScannedModule[]): DirectiveHit[] {
     .sort((a, b) => a.file.localeCompare(b.file));
 }
 
-export function collectEnvVariables(modules: ScannedModule[]): EnvVariableInfo[] {
+export function collectEnvVariables(modules: ScannedModule[], clientModules: ReadonlySet<string>): EnvVariableInfo[] {
   const drafts: EnvVariableInfo[] = [];
   for (const mod of modules) {
-    const side = envFileSide(mod.relativePath, mod.facts.directives.useClient);
+    const side = envFileSide(mod.relativePath, clientModules.has(mod.absolutePath));
     for (const read of mod.facts.envReads) {
       drafts.push({
         name: read.name,
@@ -1827,7 +1840,14 @@ export async function loadProjectMetadata(projectRoot: string, evaluateConfig = 
   };
 }
 
+/** A stylesheet that contains `url()`. */
+export interface StyleSource {
+  file: string;
+  source: string;
+}
+
 export interface SnapshotBuildOptions {
+  styles?: readonly StyleSource[];
   /**
    * Keep at most this many rendering routes per component graph node and set
    * `renderedByTotal`. The dashboard uses a cap because a shared component in a
@@ -1843,7 +1863,8 @@ export function buildSnapshotFromModules(
   options: SnapshotBuildOptions = {},
 ): ProjectSnapshot {
   const appModules = modules.filter((module) => !module.workspacePackage);
-  const componentResult = discoverComponents(modules, options.renderedByLimit);
+  const clientModules = findClientModules(modules, isServerEntry);
+  const componentResult = discoverComponents(modules, clientModules, options.renderedByLimit);
   const apiEndpoints = discoverApiEndpoints(modules);
   const middleware = discoverMiddleware(appModules);
   const { pkg, assets, nextConfig } = metadata;
@@ -1882,13 +1903,13 @@ export function buildSnapshotFromModules(
     packages: packageExtraction.packages,
     packageSummary: packageExtraction.summary,
     packageGraph,
-    envVariables: collectEnvVariables(modules),
+    envVariables: collectEnvVariables(modules, clientModules),
     dataFetching: {
       entries: dataFetchingEntries,
       calls: collectDataFetches(modules),
       cacheFunctions: collectCacheFunctions(modules),
     },
-    assets: attachAssetReferences(assets, modules, nextConfig.basePath),
+    assets: attachAssetReferences(assets, modules, nextConfig.basePath, options.styles),
     middleware,
     ...(nextConfig.hasConfigFile ? { nextConfig } : {}),
     pages,
@@ -1959,6 +1980,7 @@ function buildAssetSuggestions(info: { category: AssetCategory; size: number; pa
 }
 
 const EMBEDDED_PUBLIC_PATH = /\/(?:[A-Za-z0-9._~@%+-]+\/)*[A-Za-z0-9._~@%+-]+\.[A-Za-z0-9]{1,12}/g;
+const STYLE_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*))\s*\)/g;
 const PUBLIC_PREFIXED_PATH = /(?:^|\/)public\/([^?\s"'`)<>]+)/g;
 
 function normalizeBasePath(basePath: string | undefined): string {
@@ -2066,6 +2088,7 @@ export function attachAssetReferences(
   assets: AssetSnapshot,
   modules: ScannedModule[],
   basePath?: string,
+  styles: readonly StyleSource[] = [],
 ): AssetSnapshot {
   const publicFiles = new Set(assets.files.map((file) => file.path));
   const byPath = new Map<string, AssetReference[]>();
@@ -2085,6 +2108,24 @@ export function attachAssetReferences(
     };
 
     for (const literal of mod.facts.assetLiterals) record(literal.value, literal.line);
+  }
+
+  for (const style of styles) {
+    const seen = new Set<string>();
+    const lineAt = indexSourceLines(style.source);
+    for (const match of style.source.matchAll(STYLE_URL)) {
+      const value = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+      if (!value || /^(?:data:|#)/.test(value)) continue;
+      // A bare name in url() is relative to the stylesheet.
+      const literal = /^(?:[./]|[a-z][a-z0-9+.-]*:)/i.test(value) ? value : `./${value}`;
+      for (const hit of publicPathsInLiteral(literal, publicFiles, root, style.file)) {
+        const line = lineAt(match.index);
+        const key = `${hit}:${line}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        byPath.get(hit)?.push({ file: style.file, line });
+      }
+    }
   }
 
   for (const list of byPath.values()) {

@@ -292,7 +292,7 @@ test('app metadata files and literal remotePatterns are listed, and non-literals
       { pathname: '/a/**' },
     ]);
     const overview = buildOverview(snapshot, null);
-    assert.match(overview.assets.find((row) => row.label === 'App metadata').value, /app\/icon\.tsx/);
+    assert.match(overview.assets.find((row) => row.label === 'App metadata list').value, /app\/icon\.tsx/);
     assert.match(overview.assets.find((row) => row.label === 'Remote patterns').value, /cdn\.example\.com/);
     assert.doesNotMatch(overview.assets.find((row) => row.label === 'Remote patterns').value, /443/);
   } finally {

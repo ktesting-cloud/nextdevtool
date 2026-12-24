@@ -58,7 +58,7 @@ export function App() {
                 </Show>
                 <Switch>
                   <Match when={section() === 'overview'}>
-                    <OverviewPanel snapshot={current()} live={live()} onOpen={setSection} />
+                    <OverviewPanel snapshot={current()} live={live()} logs={logs()} onOpen={setSection} />
                   </Match>
                   <Match when={section() === 'routes'}>
                     <RoutesPanel routes={current().routes} layout={current().appLayoutTree} />

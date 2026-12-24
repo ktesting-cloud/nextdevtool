@@ -2,16 +2,19 @@
 
 [![npm version](https://img.shields.io/npm/v/nextdevtool.svg?style=flat)](https://www.npmjs.com/package/nextdevtool)
 
-The ultimate development companion for Next.js applications. Visualize, analyze, and optimize your Next.js projects with a powerful, interactive dashboard.
+A local dashboard for Next.js projects. It reads your source and shows the routes, components, data calls, packages and environment variables in it.
 
 ## ✨ Features
 
 - **Route Visualization** - Interactive map of your app's routing structure
-- **Component Hierarchy** - Visualize component relationships and props
-- **Performance Insights** - Identify bottlenecks and optimization opportunities
-- **API Explorer** - Test and debug API routes and server actions
-- **Dependency Analysis** - Understand your project's package dependencies
-- **Environment variables** - Inspect names and sources. Values are masked in the dashboard.
+- **Render modes** - See which pages are static, ISR or dynamic, and which file decides it
+- **Components** - See which components run on the client or the server, and which files import each other
+- **Hooks and data fetching** - Search every hook call, data call and cached function
+- **API Explorer** - List route handlers and server actions, and send requests to your dev server
+- **Packages** - See declared versions and the files that import each package
+- **Environment variables** - See names and where they are read. Values are never shown.
+- **Assets** - Find files in `public/` that no source file or stylesheet names
+- **Live** - Follow routes, errors and logs from a running Next.js 16 dev server
 
 ## 🚀 Quick Start
 
@@ -50,7 +53,9 @@ If that port is busy, nextdevtool uses the next free port.
 nextdevtool --target http://localhost:3000
 ```
 
-When `--target` is omitted, nextdevtool probes ports 3000–3010 as a hint. The dashboard still starts when that probe does not find a dev server, including when `/_next/mcp` is unavailable.
+When `--target` is omitted, nextdevtool looks for the dev server running in the project (Next.js 16) and then tries ports 3000–3010. Pass `--target` for a server it does not find.
+
+The API explorer sends requests to the target, so a target on another machine needs `--allow-remote-target`. The dashboard still starts when that probe does not find a dev server, including when `/_next/mcp` is unavailable.
 
 The API explorer keeps wrapped handlers in the inventory and marks unknown methods and request fields. Resolvable local re-exports show both the route file and its implementation. File links open in a local VS Code instance when it can access the checkout. The Try panel sends a request to the selected Next server when the source proves a method.
 
@@ -110,6 +115,23 @@ A failed command prints one line. Set `NEXTDEVTOOL_DEBUG=1` to add the stack tra
 ```bash
 nextdevtool --help
 ```
+
+## Upgrading
+
+### From 2.0
+
+- A `--target` that is not on your computer now needs `--allow-remote-target`.
+- Components, and environment reads, in files that only client code imports are now labelled client. A `--diff` against a snapshot saved with 2.0 lists those environment reads as removed and added once.
+- `routes` in the JSON output now includes `not-found`, `forbidden`, `unauthorized`, `global-error` and `global-not-found` files.
+
+### From 1.x
+
+- Node.js 22.12 or later is required.
+- The default port is 4747. It was 8787.
+- The browser opens only with `--open`. `--open false` is no longer accepted.
+- `--target` is optional.
+- A `--host` other than loopback needs `--authenticated-proxy-origin`.
+- The Next.js config is read as text unless you pass `--evaluate-config`.
 
 ## License
 

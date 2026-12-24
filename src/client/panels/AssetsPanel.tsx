@@ -25,7 +25,7 @@ const CATEGORY_LABEL: Record<AssetCategory, string> = {
   other: 'Other',
 };
 
-function isUnused(file: AssetInfo): boolean {
+function hasNoReference(file: AssetInfo): boolean {
   return file.referencedBy.length === 0;
 }
 
@@ -77,7 +77,7 @@ function MetadataList(props: { files: AppMetadataFile[] }) {
 export function AssetsPanel(props: { assets: AssetSnapshot }) {
   const summary = () => props.assets.summary;
   const files = createMemo(() => [...props.assets.files].sort((a, b) => a.path.localeCompare(b.path)));
-  const unusedCount = createMemo(() => files().filter(isUnused).length);
+  const unreferencedCount = createMemo(() => files().filter(hasNoReference).length);
   const [selectedPath, setSelectedPath] = createSignal<string | null>(null);
   const selected = createMemo(() => files().find((file) => file.path === selectedPath()) ?? files()[0]);
 
@@ -85,9 +85,9 @@ export function AssetsPanel(props: { assets: AssetSnapshot }) {
   const remotePatterns = () => props.assets.remotePatterns ?? [];
   const meta = () => {
     const rows: { label: string; value: string }[] = [
-      { label: 'Files', value: String(summary().totalFiles) },
+      { label: 'Public files', value: String(summary().totalFiles) },
       { label: 'Total size', value: formatBytes(summary().totalSize) },
-      { label: 'Unused', value: String(unusedCount()) },
+      { label: 'No reference found', value: String(unreferencedCount()) },
     ];
     if (summary().favicon) rows.push({ label: 'Favicon', value: summary().favicon ?? '' });
     if (summary().manifest) rows.push({ label: 'Manifest', value: summary().manifest ?? '' });
@@ -141,8 +141,8 @@ export function AssetsPanel(props: { assets: AssetSnapshot }) {
                         <span>
                           Size <span class="tabular-nums text-slate-700">{formatBytes(file.size)}</span>
                         </span>
-                        <Show when={isUnused(file)}>
-                          <Chip tone="amber">Unused</Chip>
+                        <Show when={hasNoReference(file)}>
+                          <Chip tone="amber">No reference found</Chip>
                         </Show>
                       </span>
                     </button>
@@ -156,8 +156,8 @@ export function AssetsPanel(props: { assets: AssetSnapshot }) {
               <article class="rounded-xl border border-slate-200 bg-white p-4" aria-label="Asset detail">
                 <header class="mb-4 flex flex-wrap items-center gap-2">
                   <h3 class="break-all text-sm font-semibold text-slate-900">{file().path}</h3>
-                  <Show when={isUnused(file())}>
-                    <Chip tone="amber">Unused</Chip>
+                  <Show when={hasNoReference(file())}>
+                    <Chip tone="amber">No reference found</Chip>
                   </Show>
                 </header>
                 <dl class="grid gap-4 sm:grid-cols-2">
@@ -174,7 +174,7 @@ export function AssetsPanel(props: { assets: AssetSnapshot }) {
                     <dd class="mt-2">
                       <Show
                         when={file().referencedBy.length > 0}
-                        fallback={<p class="text-sm text-slate-600">No scanned source file references this public file.</p>}
+                        fallback={<p class="text-sm text-slate-600">No scanned source file or stylesheet names this file. It can still be used through a path built at runtime.</p>}
                       >
                         <ul class="flex flex-col gap-1" aria-label="Source files">
                           <For each={file().referencedBy}>
