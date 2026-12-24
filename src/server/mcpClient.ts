@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs';
 import type { CompilationIssue, LiveDevError, LiveRouteLists } from '../types.js';
 import { readBoundedText } from './security.js';
 
 const MAX_MCP_RESPONSE = 1024 * 1024;
 const MCP_TIMEOUT_MS = 5_000;
+const { version: PACKAGE_VERSION } = JSON.parse(
+  readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
+) as { version: string };
 
 interface RpcResponse {
   status: number;
@@ -161,7 +165,7 @@ export function createMcpClient(endpoint: string): NextMcpClient {
         params: {
           protocolVersion: '2025-03-26',
           capabilities: {},
-          clientInfo: { name: 'nextdevtool', version: '1.0.1' },
+          clientInfo: { name: 'nextdevtool', version: PACKAGE_VERSION },
         },
       },
       null,
