@@ -364,7 +364,10 @@ export interface AppLayoutNode {
 export interface ComponentInfo {
   id: string;
   file: string;
+  /** Main component or hook in the file. Falls back to the file name when no export has a name. */
   exportedName: string;
+  /** Every component or hook the file exports, main one first. Set when there is more than one. */
+  names?: string[];
   kind: 'component' | 'hook' | 'utility';
   renderKind: ComponentRenderKind;
   directives?: SourceDirectives;

@@ -73,10 +73,7 @@ import type {
   RouteKind,
 } from '../types.js';
 
-const require = createRequire(import.meta.url);
-const { PHASE_DEVELOPMENT_SERVER } = require('next/constants') as {
-  PHASE_DEVELOPMENT_SERVER: string;
-};
+const PHASE_DEVELOPMENT_SERVER = 'phase-development-server';
 
 interface LoadedNextConfig {
   experimental?: Record<string, unknown>;
@@ -107,7 +104,24 @@ type LoadNextConfig = (
   },
 ) => Promise<LoadedNextConfig>;
 
-const loadConfig = (require('next/dist/server/config') as { default: LoadNextConfig }).default;
+/**
+ * The config loader from the project's own Next.js, so the result matches the
+ * version the project runs. Throws when Next.js is not installed there.
+ */
+function projectConfigLoader(projectRoot: string): LoadNextConfig {
+  const require = createRequire(path.join(projectRoot, 'package.json'));
+  return (require('next/dist/server/config') as { default: LoadNextConfig }).default;
+}
+
+/** True when the project's `node_modules` has Next.js, which `--evaluate-config` needs. */
+export function hasInstalledNext(projectRoot: string): boolean {
+  try {
+    createRequire(path.join(projectRoot, 'package.json')).resolve('next/package.json');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 type AppRouteKind = Exclude<RouteKind, 'api'>;
 
@@ -201,7 +215,7 @@ export async function analyzeNextConfig(projectRoot: string, evaluate = true): P
   const experimentalReports: string[] = [];
 
   try {
-    const config = await loadConfig(PHASE_DEVELOPMENT_SERVER, projectRoot, {
+    const config = await projectConfigLoader(projectRoot)(PHASE_DEVELOPMENT_SERVER, projectRoot, {
       silent: true,
       reportExperimentalFeatures: (features) => {
         experimentalReports.push(...formatExperimentalFeatures(features));
@@ -825,6 +839,28 @@ function inferComponentKind(mod: ScannedModule, exportedName: string): Component
   return isComponentModule(mod) ? 'component' : 'utility';
 }
 
+/**
+ * Names to show for a source file, main one first: the export that matches the
+ * file name, then the default export, then source order. Empty when the file
+ * exports nothing with a usable name, such as an anonymous default or a barrel.
+ */
+function sourceNames(mod: ScannedModule, kind: ComponentInfo['kind'], baseName: string): string[] {
+  const { names, defaultName } = mod.facts.components;
+  if (kind === 'hook') {
+    const hooks = mod.facts.exportNames.filter((name) => HOOK_NAME.test(name));
+    const local = mod.facts.callGraph.exports.default;
+    if (typeof local === 'string' && HOOK_NAME.test(local) && !hooks.includes(local)) hooks.unshift(local);
+    return mainFirst(hooks, baseName, undefined);
+  }
+  return mainFirst(names, baseName, defaultName);
+}
+
+function mainFirst(names: string[], baseName: string, defaultName: string | undefined): string[] {
+  const plain = (value: string) => value.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const main = names.find((name) => plain(name) === plain(baseName)) ?? defaultName ?? names[0];
+  return main === undefined ? [] : [main, ...names.filter((name) => name !== main)];
+}
+
 function normalizeLiteral(value: string | undefined): string | undefined {
   if (!value) return undefined;
   return value.replace(/["'`]/g, '').trim();
@@ -1297,15 +1333,16 @@ function isSpecialRouteModule(mod: ScannedModule): boolean {
 }
 
 /**
- * A module counts as a component when it sits in a `components/` folder, or
- * when it renders JSX and exports a PascalCase or default binding. The second
- * rule finds components kept in folders such as `ui/`, `features/` or next to
- * the route that uses them.
+ * A module counts as a component when it renders JSX and exports a PascalCase
+ * or default binding, wherever it is kept. In a `components/` folder either sign
+ * is enough, which leaves out barrels, constants and actions stored there.
  */
 function isComponentModule(mod: ScannedModule): boolean {
   if (fileRole(mod.relativePath) || isSpecialRouteModule(mod)) return false;
   const relative = mod.relativePath.replace(/\\/g, '/');
-  if (relative.startsWith('components/') || relative.includes('/components/')) return true;
+  if (relative.startsWith('components/') || relative.includes('/components/')) {
+    return mod.facts.hasJsx || mod.facts.components.names.length > 0;
+  }
   return mod.facts.hasJsx && mod.facts.exportNames.some((name) => name === 'default' || COMPONENT_NAME.test(name));
 }
 
@@ -1474,14 +1511,16 @@ function discoverComponents(modules: ScannedModule[], renderedByLimit = Infinity
   const records: ComponentRecord[] = [];
   for (const mod of included.values()) {
     const ext = path.posix.extname(mod.relativePath);
-    const exportedName = path.posix.basename(mod.relativePath, ext);
+    const baseName = path.posix.basename(mod.relativePath, ext);
     const renderKind = detectComponentRenderKind(mod.facts);
-    const kind = inferComponentKind(mod, exportedName);
+    const kind = inferComponentKind(mod, baseName);
+    const names = sourceNames(mod, kind, baseName);
     records.push({
       info: {
         id: `component:${mod.relativePath}`,
         file: mod.relativePath,
-        exportedName,
+        exportedName: names[0] ?? baseName,
+        ...(names.length > 1 ? { names } : {}),
         kind,
         renderKind,
         directives: mod.facts.directives,

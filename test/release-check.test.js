@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { ProjectIndex } from '../dist/analyzer/projectIndex.js';
 import { parseSource } from '../dist/analyzer/sourceFacts.js';
 import { buildTryDraft, emptyTryValues } from '../dist/ui/apiExplorer.js';
+import { filterComponents, otherNames } from '../dist/ui/componentViews.js';
+import { discoverWorkspace, selectWorkspaceApp } from '../dist/analyzer/workspace.js';
 import { compareLiveRoutes } from '../dist/ui/liveRoutes.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -133,7 +135,8 @@ test('cli mistakes print one message, exit 1, and do not hang', async (t) => {
     });
   });
   const cases = [
-    [[path.join(root, 'missing')], /No package\.json found/],
+    [[path.join(root, 'missing')], /Folder not found/],
+    [[path.join(root, 'app')], /No package\.json found[^]*Run nextdevtool there/],
     [[root, '--app', 'nope'], /No Next\.js app matches nope/],
     [[root, '--target', 'ftp://x'], /must use http or https/],
     [[root, '--diff', path.join(root, 'none.json')], /Snapshot file not found/],
@@ -170,4 +173,66 @@ test('a request API behind helpers makes the pages under a layout dynamic', asyn
   assert.deepEqual(modes(snapshot), { '(app)/home': 'dynamic', form: 'static', nav: 'dynamic', client: 'static' });
   const home = snapshot.routes.find((route) => route.file === 'app/(app)/home/page.tsx');
   assert.equal(home.dataFetching.reason, 'The layout app/(app)/layout.tsx reaches cookies() in lib/session.ts, so it renders on each request.');
+});
+
+async function selectIn(t, pkg, files = {}, folder = '') {
+  const { root } = await scan(t, { ...files, 'package.json': JSON.stringify(pkg) });
+  const directory = path.join(root, folder);
+  return selectWorkspaceApp(await discoverWorkspace(directory), directory);
+}
+
+test('projects that are not Next.js are rejected with a clear message', async (t) => {
+  const page = { 'app/page.tsx': PAGE };
+  const rejected = [
+    [{ name: 'remix', dependencies: { '@remix-run/react': '2' } }, page, /looks like a Remix project/],
+    [{ name: 'nuxt', dependencies: { nuxt: '3' } }, { 'pages/index.vue': '' }, /looks like a Nuxt project/],
+    [{ name: 'expo', dependencies: { expo: '52' }, scripts: { start: 'expo start' } }, page, /looks like an Expo project/],
+    [{ name: 'vite', devDependencies: { vite: '7' } }, {}, /looks like a Vite project/],
+    [{ name: 'api', dependencies: { express: '5' } }, {}, /No Next\.js app found.*\n.*only works with Next\.js projects/],
+    // A library that supports Next.js and publishes a prerelease is not an app.
+    [{ name: 'lib', devDependencies: { next: '16' }, peerDependencies: { next: '16' }, scripts: { release: 'npm publish --tag next' } }, {}, /No Next\.js app found/],
+    [{ name: 'mono', workspaces: ['packages/*'] }, { 'packages/a/package.json': '{"name":"a"}' }, /or its 1 workspace package\./],
+  ];
+  for (const [pkg, files, message] of rejected) await assert.rejects(selectIn(t, pkg, files), message, pkg.name);
+
+  const accepted = [
+    [{ dependencies: { next: '16' } }, {}],
+    [{ devDependencies: { next: '16' } }, page],
+    [{ scripts: { dev: 'PORT=3001 next dev --turbo' } }, {}],
+    [{}, { 'next.config.ts': 'export default {};' }],
+  ];
+  for (const [pkg, files] of accepted) assert.equal((await selectIn(t, pkg, files)).isNextApp, true);
+  // Dependencies kept in the folder above.
+  assert.equal((await selectIn(t, { dependencies: { next: '16' } }, { 'web/package.json': '{"name":"web"}', 'web/app/page.tsx': PAGE }, 'web')).name, 'web');
+});
+
+test('components are listed by their exported names', async (t) => {
+  const { snapshot } = await scan(t, {
+    'components/user-card.tsx': 'export function CardTitle() { return <h1 />; } export function UserCard() { return <p />; } export const SIZE_MAP = { a: 1 };',
+    'components/nav.tsx': 'import { memo } from "react"; function MainNav() { return <nav />; } export default memo(MainNav);',
+    'components/dialog.tsx': 'import * as D from "@radix-ui/react-dialog"; const Dialog = D.Root; const DialogContent = React.forwardRef((p, r) => <D.Content ref={r} />); export { Dialog, DialogContent };',
+    'components/anonymous.tsx': 'export default () => <p />;',
+    'components/theme.tsx': 'export const ThemeContext = createContext(null); export function ThemeToggle() { return <button />; }',
+    'components/index.ts': 'export * from "./nav";',
+    'components/constants.ts': 'export const LIMIT = 3;',
+    'app/page.tsx': PAGE,
+  });
+  const listed = Object.fromEntries(snapshot.components.map((item) => [path.posix.basename(item.file), item.names ?? item.exportedName]));
+  assert.deepEqual(listed, {
+    'anonymous.tsx': 'anonymous',
+    'dialog.tsx': ['Dialog', 'DialogContent'],
+    'nav.tsx': 'MainNav',
+    'theme.tsx': 'ThemeToggle',
+    'user-card.tsx': ['UserCard', 'CardTitle'],
+  });
+  assert.equal(filterComponents(snapshot.components, 'all', 'cardtitle').length, 1);
+  assert.equal(otherNames({ names: ['A', 'B', 'C', 'D', 'E'] }), 'B, C, D +1 more');
+  assert.equal(otherNames({}), '');
+});
+
+test('--evaluate-config without an installed Next.js still reads literals', async (t) => {
+  const { root } = await scan(t, { 'app/page.tsx': PAGE, 'next.config.mjs': 'export default { basePath: "/docs" };' });
+  const snapshot = await new ProjectIndex(root, { evaluateConfig: true }).coldScan();
+  assert.equal(snapshot.nextConfig.evaluation, 'unavailable');
+  assert.equal(snapshot.nextConfig.basePath, '/docs');
 });

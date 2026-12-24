@@ -7,6 +7,7 @@ import {
   componentRelationships,
   filterComponents,
   type RelationshipDirection,
+  otherNames,
 } from '../../ui/componentViews.js';
 import { ComponentPager } from '../components/ComponentPager';
 import { Chip, EmptyState, Panel, fieldClass } from '../components/ui';
@@ -148,6 +149,11 @@ export function ComponentRelationshipsPanel(props: { graph: ComponentDependencyG
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-2">
                         <h3 class="break-all font-mono text-sm font-semibold text-slate-900">{node().exportedName}</h3>
+                        <Show when={otherNames(node())}>
+                          {(others) => (
+                            <span class="text-xs text-slate-500" title={node().names?.join(', ')}>{others()}</span>
+                          )}
+                        </Show>
                         <Chip tone={boundaryTone(node().boundary)}>{boundaryLabel(node().boundary)}</Chip>
                       </div>
                       <p class="mt-1 break-all font-mono text-xs text-slate-600">{node().file}</p>

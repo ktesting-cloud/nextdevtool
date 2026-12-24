@@ -19,6 +19,10 @@ export interface WorkspacePackage {
   directory: string;
   relativePath: string;
   isNextApp: boolean;
+  /** The folder has `app/` or `pages/`, at the top or in `src/`. */
+  hasRouter: boolean;
+  /** Another framework found in package.json. Set only when this is not a Next.js app. */
+  framework?: string;
 }
 
 export interface Workspace {
@@ -37,23 +41,41 @@ async function manifestAt(directory: string): Promise<Manifest | null> {
   }
 }
 
+/** `next dev` and similar. A bare word is not enough: `npm publish --tag next` is not a Next.js app. */
+const NEXT_COMMAND = /(?:^|[\s;&|])next\s+(?:dev|build|start)\b|(?:^|[;&|]\s*)next(?:\s+-|\s*$)/;
+
+/** True when a folder above declares `next`, as in repositories that keep every dependency at the root. */
+async function declaredAbove(directory: string): Promise<boolean> {
+  for (let current = path.dirname(directory); ; current = path.dirname(current)) {
+    const manifest = await manifestAt(current).catch(() => null);
+    if (manifest?.dependencies?.next || manifest?.devDependencies?.next) return true;
+    if (path.dirname(current) === current) return false;
+  }
+}
+
 async function classify(directory: string, root: string, manifest: Manifest, workspaceMember: boolean): Promise<WorkspacePackage> {
   const relativePath = path.relative(root, directory).split(path.sep).join('/') || '.';
   const runtime = Boolean(manifest.dependencies?.next);
   const declared = runtime || Boolean(manifest.devDependencies?.next || manifest.optionalDependencies?.next);
-  const nextScript = Object.values(manifest.scripts ?? {}).some((script) => /(?:^|[\s;&|])next(?:\s|$)/.test(script));
+  const nextScript = Object.values(manifest.scripts ?? {}).some((script) => typeof script === 'string' && NEXT_COMMAND.test(script));
   const nextConfig = (await Promise.all(['js', 'mjs', 'cjs', 'ts', 'mts'].map((ext) =>
     fs.pathExists(path.join(directory, `next.config.${ext}`))))).some(Boolean);
   const folders = ['app', 'pages', 'src/app', 'src/pages'];
   const hasRouter = (await Promise.all(folders.map((folder) =>
     fs.stat(path.join(directory, folder)).then((stat) => stat.isDirectory(), () => false)))).some(Boolean);
-  // In a workspace, shared UI and utility libraries often list `next` as a dev
-  // or peer dependency. Those only count as apps with a router folder, a next
-  // script or a next.config file.
-  const isNextApp = workspaceMember
-    ? runtime || nextScript || nextConfig || (declared && hasRouter)
-    : declared || nextScript || nextConfig || hasRouter || Boolean(manifest.peerDependencies?.next);
-  return { name: manifest.name || path.basename(directory), directory, relativePath, isNextApp };
+  // Libraries often list `next` as a dev dependency, and Remix, Expo and Nuxt
+  // also use `app/` or `pages/`. Neither sign counts without the other.
+  const isNextApp = runtime || nextScript || nextConfig ||
+    (hasRouter && (declared || (!workspaceMember && await declaredAbove(directory))));
+  const framework = isNextApp ? undefined : otherFramework(manifest);
+  return {
+    name: manifest.name || path.basename(directory),
+    directory,
+    relativePath,
+    isNextApp,
+    hasRouter,
+    ...(framework ? { framework } : {}),
+  };
 }
 
 async function patternsAt(directory: string, manifest: Manifest | null): Promise<string[]> {
@@ -97,6 +119,44 @@ async function readWorkspace(root: string, manifest: Manifest | null, patterns: 
   return { root, packages, apps: packages.filter((pkg) => pkg.isNextApp) };
 }
 
+const OTHER_FRAMEWORKS: readonly (readonly [dependency: string, label: string])[] = [
+  ['nuxt', 'Nuxt'],
+  ['@remix-run/react', 'Remix'],
+  ['@react-router/dev', 'React Router'],
+  ['@tanstack/react-start', 'TanStack Start'],
+  ['expo', 'Expo'],
+  ['gatsby', 'Gatsby'],
+  ['astro', 'Astro'],
+  ['@sveltejs/kit', 'SvelteKit'],
+  ['@angular/core', 'Angular'],
+  ['react-scripts', 'Create React App'],
+  ['vite', 'Vite'],
+];
+
+function otherFramework(manifest: Manifest): string | undefined {
+  const declared = { ...manifest.devDependencies, ...manifest.dependencies };
+  return OTHER_FRAMEWORKS.find(([dependency]) => Object.hasOwn(declared, dependency))?.[1];
+}
+
+async function missingManifestMessage(directory: string): Promise<string> {
+  if (!(await fs.pathExists(directory))) return `Folder not found: ${directory}`;
+  for (let current = path.dirname(directory); path.dirname(current) !== current; current = path.dirname(current)) {
+    if (await fs.pathExists(path.join(current, 'package.json'))) {
+      return `No package.json found in ${directory}\n  The project folder above it is ${current}. Run nextdevtool there.`;
+    }
+  }
+  return `No package.json found in ${directory}\n  Run nextdevtool in the root folder of a Next.js project.`;
+}
+
+function notNextMessage(workspace: Workspace, directory: string): string {
+  const requested = workspace.packages.find((pkg) => pkg.directory === directory);
+  const where = workspace.packages.length > 1 ? `${workspace.root} or its ${workspace.packages.length - 1} workspace package${workspace.packages.length === 2 ? '' : 's'}` : directory;
+  const looksLike = workspace.packages.length === 1 && requested?.framework ? ` It looks like ${/^[AE]/.test(requested.framework) ? 'an' : 'a'} ${requested.framework} project.` : '';
+  return `No Next.js app found in ${where}.${looksLike}\n` +
+    '  nextdevtool only works with Next.js projects, where package.json lists "next" as a dependency.\n' +
+    '  If the app is in another folder, pass its path: nextdevtool ./path/to/app';
+}
+
 export async function discoverWorkspace(directory: string): Promise<Workspace> {
   const requested = normalizePath(directory);
   const manifest = await manifestAt(requested);
@@ -109,12 +169,13 @@ export async function discoverWorkspace(directory: string): Promise<Workspace> {
     }
     if (path.dirname(current) === current) break;
   }
-  if (!manifest) throw new Error(`No package.json found in ${requested}`);
+  if (!manifest) throw new Error(await missingManifestMessage(requested));
   const pkg = await classify(requested, requested, manifest, false);
   return { root: requested, packages: [pkg], apps: pkg.isNextApp ? [pkg] : [] };
 }
 
 export function selectWorkspaceApp(workspace: Workspace, directory: string, selector?: string): WorkspacePackage {
+  if (workspace.apps.length === 0) throw new Error(notNextMessage(workspace, normalizePath(directory)));
   if (selector !== undefined) {
     const selectedPath = path.resolve(workspace.root, selector);
     const matches = workspace.apps.filter((app) => app.name === selector || app.directory === selectedPath);
@@ -128,7 +189,6 @@ export function selectWorkspaceApp(workspace: Workspace, directory: string, sele
     if (direct) return direct;
   }
   if (workspace.apps.length === 1) return workspace.apps[0]!;
-  if (workspace.apps.length === 0) throw new Error('The provided directory does not contain a Next.js app');
   const choices = workspace.apps.map((app) => `  ${app.relativePath} (${app.name})`).join('\n');
   throw new Error(`Multiple Next.js apps found. Select one with --app.\n${choices}`);
 }

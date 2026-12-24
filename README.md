@@ -15,7 +15,7 @@ The ultimate development companion for Next.js applications. Visualize, analyze,
 
 ## 🚀 Quick Start
 
-Requires Node.js 22.12 or later.
+Requires Node.js 22.12 or later. Run it in the folder of a Next.js project. In any other kind of project it stops with a message that says so.
 
 ### One-Off Usage
 ```bash
@@ -83,7 +83,7 @@ nextdevtool ./checkout-after --app apps/web --diff before.json > changes.json
 
 `--json` writes one snapshot to stdout. `--diff` reports added and removed route files, handler methods, and environment reads. Repeated environment reads are counted by variable name, file, and client/server side. Line moves alone produce no changes.
 
-The dashboard and JSON commands inspect source by default. For a trusted project, start the dashboard with `--evaluate-config` to evaluate its Next.js config and load its environment files.
+The dashboard and JSON commands inspect source by default. For a trusted project, start the dashboard with `--evaluate-config` to evaluate its Next.js config and load its environment files. This uses the Next.js version installed in the project, so install the project's packages first.
 
 ### Host the dashboard behind an authenticated proxy
 
@@ -110,3 +110,7 @@ A failed command prints one line. Set `NEXTDEVTOOL_DEBUG=1` to add the stack tra
 ```bash
 nextdevtool --help
 ```
+
+## License
+
+[MIT](LICENSE)

@@ -17,8 +17,15 @@ export function filterComponents<T extends ComponentInfo & { boundary?: Componen
   if (!text && boundary === 'all') return components;
   return components.filter((component) => (
     (boundary === 'all' || (component.boundary ?? componentBoundary(component)) === boundary) &&
-    (!text || `${component.exportedName} ${component.file}`.toLowerCase().includes(text))
+    (!text || `${component.exportedName} ${component.names?.join(' ') ?? ''} ${component.file}`.toLowerCase().includes(text))
   ));
+}
+
+/** Other components in the same file, shortened so a row stays on one line. */
+export function otherNames(component: Pick<ComponentInfo, 'names'>, limit = 3): string {
+  const others = component.names?.slice(1) ?? [];
+  const shown = others.slice(0, limit).join(', ');
+  return others.length > limit ? `${shown} +${others.length - limit} more` : shown;
 }
 
 export function componentPage<T>(items: readonly T[], requested: number, size: number) {
