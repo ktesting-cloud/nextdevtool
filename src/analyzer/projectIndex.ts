@@ -1,5 +1,5 @@
 import path from 'node:path';
-import fs from 'fs-extra';
+import fs from 'node:fs/promises';
 import { escape as escapeGlob, glob } from 'glob';
 import type { PackageUse, ProjectSnapshot } from '../types.js';
 import { buildDirectory, isIgnoredSource } from './ignoredPaths.js';
@@ -153,11 +153,14 @@ export class ProjectIndex {
       ignore: this.ignoredGlobs(cwd),
     })));
     const files = [...new Set(lists.flat())];
-    const styles = await Promise.all(files.map(async (absolute): Promise<StyleSource[]> => {
-      const source = await fs.readFile(absolute, 'utf8').catch(() => '');
-      return source.includes('url(') ? [{ file: this.toRelative(normalizePath(absolute)), source }] : [];
-    }));
-    return styles.flat();
+    const styles: StyleSource[] = [];
+    for (let offset = 0; offset < files.length; offset += 32) {
+      await Promise.all(files.slice(offset, offset + 32).map(async (absolute) => {
+        const source = await fs.readFile(absolute, 'utf8').catch(() => '');
+        if (source.includes('url(')) styles.push({ file: this.toRelative(normalizePath(absolute)), source });
+      }));
+    }
+    return styles.sort((a, b) => a.file.localeCompare(b.file));
   }
 
   private ignoredGlobs(cwd: string): string[] {

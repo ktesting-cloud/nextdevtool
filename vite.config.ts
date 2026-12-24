@@ -11,7 +11,10 @@ export default defineConfig({
     outDir: '../../dist/public',
     emptyOutDir: true,
     cssCodeSplit: false,
-    sourcemap: true,
+    // Ship readable code, so that anyone can review what the package runs.
+    minify: false,
+    cssMinify: true,
+    sourcemap: false,
     chunkSizeWarningLimit: 600,
     rolldownOptions: {
       output: {

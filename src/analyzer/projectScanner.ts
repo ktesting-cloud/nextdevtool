@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import fs from 'fs-extra';
+import fs from 'node:fs/promises';
 import { glob } from 'glob';
+import { pathExists, readJson } from '../files.js';
 import { componentBoundary } from '../ui/boundary.js';
 import { envFileSide, publishEnvVariables } from '../ui/env.js';
 import { dataCallName } from '../ui/dataFetching.js';
@@ -138,7 +139,7 @@ interface PackageJson {
 async function findNextConfigFile(projectRoot: string): Promise<string | undefined> {
   for (const candidate of NEXT_CONFIG_FILES) {
     const absolute = path.join(projectRoot, candidate);
-    if (await fs.pathExists(absolute)) {
+    if (await pathExists(absolute)) {
       return absolute;
     }
   }
@@ -1288,7 +1289,7 @@ async function traverseAppDirectory(
 export async function buildAppLayoutTree(projectRoot: string): Promise<AppLayoutNode | undefined> {
   const rootApp = path.join(projectRoot, 'app');
   const srcApp = path.join(projectRoot, 'src', 'app');
-  const appDir = (await fs.pathExists(rootApp)) ? rootApp : (await fs.pathExists(srcApp)) ? srcApp : undefined;
+  const appDir = (await pathExists(rootApp)) ? rootApp : (await pathExists(srcApp)) ? srcApp : undefined;
   if (!appDir) {
     return undefined;
   }
@@ -1305,7 +1306,7 @@ export async function buildAppLayoutTree(projectRoot: string): Promise<AppLayout
 
 export async function readPackageJson(projectRoot: string): Promise<PackageJson | null> {
   try {
-    return await fs.readJSON(path.join(projectRoot, 'package.json'));
+    return await readJson(path.join(projectRoot, 'package.json')) as PackageJson;
   } catch {
     return null;
   }
@@ -2185,7 +2186,7 @@ async function discoverAppMetadata(projectRoot: string): Promise<AppMetadataFile
   const found: AppMetadataFile[] = [];
   for (const root of ['app', 'src/app']) {
     const dir = path.join(projectRoot, ...root.split('/'));
-    if (!(await fs.pathExists(dir))) continue;
+    if (!(await pathExists(dir))) continue;
     const matches = await glob('**/*', { cwd: dir, nodir: true, dot: false, absolute: true });
     for (const absolute of matches) {
       const relative = path.relative(projectRoot, absolute).split(path.sep).join('/');
@@ -2241,7 +2242,7 @@ export async function discoverAssets(projectRoot: string): Promise<AssetSnapshot
   const appMetadata = await discoverAppMetadata(projectRoot);
   const remotePatterns = await readProjectRemotePatterns(projectRoot);
   const publicDir = path.join(projectRoot, 'public');
-  if (!(await fs.pathExists(publicDir))) {
+  if (!(await pathExists(publicDir))) {
     return {
       files: [],
       summary: {
