@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -127,6 +127,9 @@ test('the dashboard serves the package UI, SSE updates, and the next free port',
     path.join(fixture, 'next.config.mjs'),
     'export default { reactStrictMode: true, basePath: "/docs" };\n',
   );
+  // --evaluate-config loads the Next.js installed in the project.
+  await mkdir(path.join(fixture, 'node_modules'));
+  await symlink(path.join(repoRoot, 'node_modules', 'next'), path.join(fixture, 'node_modules', 'next'), 'junction');
   const blocker = await listen(0, (_request, response) => {
     response.writeHead(200);
     response.end('busy');

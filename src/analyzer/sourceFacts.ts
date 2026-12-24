@@ -2,6 +2,7 @@ import { indexSourceLines, type LineLookup } from './sourceLines.js';
 import path from 'node:path';
 import { parseSync as oxcParseSync, rawTransferSupported, visitorKeys, type Comment, type ParserOptions, type ParseResult } from 'oxc-parser';
 import type { HttpMethod, MiddlewareMatch, MiddlewareUsage, NetworkLibrary, NetworkProtocol, RemotePattern, SourceDirectives } from '../types.js';
+import { collectComponentNames, type ComponentNames } from './componentNames.js';
 import { emptyCallGraph, MODULE_SCOPE, type CallGraphFacts } from './requestReach.js';
 import { collectApiSurface, type ApiHandlerFact } from './apiSurface.js';
 
@@ -130,6 +131,7 @@ export interface SourceFacts {
   assetLiterals: AssetLiteralFact[];
   /** The file renders JSX somewhere. */
   hasJsx: boolean;
+  components: ComponentNames;
   description?: string;
   parsed: boolean;
 }
@@ -193,6 +195,7 @@ export function emptyFacts(): SourceFacts {
     envReads: [],
     assetLiterals: [],
     hasJsx: false,
+    components: { names: [] },
     parsed: false,
   };
 }
@@ -300,6 +303,7 @@ function factsFromParse(source: string, result: ParseResult): SourceFacts {
   // so a substring check lets most files skip a full AST walk.
   if (mayUseCacheApis(source)) facts.cacheFunctions = collectCacheFunctions(program, lineAt, result);
   collectExportedValues(program, facts);
+  if (facts.exportNames.some((name) => name === 'default' || /^[A-Z]/.test(name))) facts.components = collectComponentNames(program);
   facts.calls.nextResponse = RESPONSE_ORDER.filter((usage) => facts.calls.nextResponse.includes(usage));
   const description = leadingDescription(source, result.comments);
   if (description) {

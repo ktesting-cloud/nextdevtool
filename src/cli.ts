@@ -7,6 +7,7 @@ import nextEnv from '@next/env';
 import { discoverWorkspace, selectWorkspaceApp } from './analyzer/workspace.js';
 import { diffSnapshots } from './analyzer/snapshotDiff.js';
 import { generateSnapshot } from './analyzer/projectIndex.js';
+import { hasInstalledNext } from './analyzer/projectScanner.js';
 import { redactSnapshotEnv } from './ui/env.js';
 import { startVisualizerServer } from './server/index.js';
 import type { VisualizerOptions, VisualizerServer } from './types.js';
@@ -114,7 +115,11 @@ async function main() {
         return;
       }
 
-      const projectRoot = selectWorkspaceApp(workspace, requested, options.app).directory;
+      const selected = selectWorkspaceApp(workspace, requested, options.app);
+      const projectRoot = selected.directory;
+      if (!selected.hasRouter) {
+        console.error(`\n⚠ No app/ or pages/ folder in ${projectRoot}, so no routes will be listed.`);
+      }
       if (options.evaluateConfig && (options.sourceOnly || options.json || options.diff)) {
         throw new Error('--evaluate-config is only available for dashboard scans of trusted projects.');
       }
@@ -125,7 +130,12 @@ async function main() {
         return;
       }
 
-      if (options.evaluateConfig) nextEnv.loadEnvConfig(projectRoot);
+      if (options.evaluateConfig) {
+        if (!hasInstalledNext(projectRoot)) {
+          console.error('\n⚠ Next.js is not installed in this project, so --evaluate-config cannot run next.config. Install the project\'s packages first. Reading the file as text for now.');
+        }
+        nextEnv.loadEnvConfig(projectRoot);
+      }
 
       let port: number;
       try {

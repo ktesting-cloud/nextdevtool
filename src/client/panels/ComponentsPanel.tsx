@@ -2,7 +2,7 @@ import { batch, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ComponentBoundary, ComponentInfo } from '../../types.js';
 import { boundaryLabel, boundaryTone, componentBoundary } from '../../ui/boundary.js';
 import { normalizePath } from '../../ui/format.js';
-import { COMPONENT_BOUNDARIES, componentPage, filterComponents } from '../../ui/componentViews.js';
+import { COMPONENT_BOUNDARIES, componentPage, filterComponents, otherNames } from '../../ui/componentViews.js';
 import { ComponentPager } from '../components/ComponentPager';
 import { Chip, EmptyState, Group, Panel, fieldClass } from '../components/ui';
 
@@ -63,7 +63,7 @@ export function ComponentsPanel(props: { components: ComponentInfo[] }) {
         </>
       }
     >
-      <Show when={props.components.length > 0} fallback={<EmptyState>Place shared UI in a components/ directory to see it here.</EmptyState>}>
+      <Show when={props.components.length > 0} fallback={<EmptyState>No components found in source.</EmptyState>}>
         <Show when={filtered().length > 0} fallback={<EmptyState>No components match this filter.</EmptyState>}>
           <div class="flex flex-col gap-3">
             <For each={groups()}>
@@ -73,7 +73,14 @@ export function ComponentsPanel(props: { components: ComponentInfo[] }) {
                     <For each={group.components}>
                       {(component) => (
                         <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 px-3 py-2">
-                          <span class="font-medium text-slate-900">{component.exportedName}</span>
+                          <span class="min-w-0">
+                            <span class="font-medium text-slate-900">{component.exportedName}</span>
+                            <Show when={otherNames(component)}>
+                              {(others) => (
+                                <span class="ml-2 text-xs text-slate-500" title={component.names?.join(', ')}>{others()}</span>
+                              )}
+                            </Show>
+                          </span>
                           <span class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                             <Chip tone={boundaryTone(componentBoundary(component))}>
                               {boundaryLabel(componentBoundary(component))}
