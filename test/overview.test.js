@@ -319,7 +319,7 @@ test('overview tables keep env values out and include live status when a feed is
 
 test('the overview panel renders compact tables and leaves the published version alone', async () => {
   const pkg = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.1.0');
+  assert.equal(pkg.version, '2.1.1');
 
   const panel = await readFile(path.join(repoRoot, 'src/client/panels/OverviewPanel.tsx'), 'utf8');
   assert.match(panel, /<table/);

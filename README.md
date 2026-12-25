@@ -133,6 +133,10 @@ nextdevtool --help
 - A `--host` other than loopback needs `--authenticated-proxy-origin`.
 - The Next.js config is read as text unless you pass `--evaluate-config`.
 
+## Contributing
+
+Bug reports and pull requests are welcome on [GitHub](https://github.com/ktesting-cloud/nextdevtool). Start with the [contributing guide](https://github.com/ktesting-cloud/nextdevtool/blob/main/CONTRIBUTING.md).
+
 ## License
 
 [MIT](LICENSE)

@@ -341,9 +341,10 @@ test('the dashboard finds the project dev server, compresses the snapshot and st
   assert.deepEqual({ ...snapshot, ...patch.data.set }, await (await fetch(`${origin}/api/snapshot`)).json());
 });
 
-test('the npm package has no repository links', async () => {
-  const read = (file) => readFile(new URL(`../${file}`, import.meta.url), 'utf8');
-  const pkg = JSON.parse(await read('package.json'));
-  for (const field of ['repository', 'homepage', 'bugs']) assert.equal(pkg[field], undefined, field);
-  for (const file of ['README.md', 'SECURITY.md', 'LICENSE']) assert.doesNotMatch(await read(file), /github\.com|origin\.cursor/i, file);
+test('the npm package links to its public repository', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const repo = 'https://github.com/ktesting-cloud/nextdevtool';
+  assert.deepEqual(pkg.repository, { type: 'git', url: `git+${repo}.git` });
+  assert.equal(pkg.homepage, `${repo}#readme`);
+  assert.deepEqual(pkg.bugs, { url: `${repo}/issues` });
 });

@@ -427,7 +427,7 @@ test('package inventory combines declaration types, workspace packages, and sour
 
 test('package and middleware panels expose a package table and matcher sequence', async () => {
   const pkg = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '2.1.0');
+  assert.equal(pkg.version, '2.1.1');
 
   const packages = await readFile(path.join(repoRoot, 'src/client/panels/PackagesPanel.tsx'), 'utf8');
   assert.match(packages, /<table aria-label="Package inventory"/);
