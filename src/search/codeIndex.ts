@@ -6,7 +6,8 @@ import { isServerEntry } from '../analyzer/projectScanner.js';
 import type { ScannedModule } from '../analyzer/sourceFacts.js';
 import type { Workspace } from '../analyzer/workspace.js';
 import type { ProjectSnapshot, RouteInfo } from '../types.js';
-import { indexFile, UNNAMED_DEFAULT, type Definition, type FileIndex, type Token } from './fileIndex.js';
+import { findClientRequests } from './apiClients.js';
+import { indexFile, UNNAMED_DEFAULT, type Definition, type FactSite, type FileIndex, type Token } from './fileIndex.js';
 
 export interface IndexedFile extends FileIndex {
   absolutePath: string;
@@ -15,6 +16,8 @@ export interface IndexedFile extends FileIndex {
   /** Path inside the app, as the dashboard shows it. */
   appPath: string;
   side: 'client' | 'server';
+  /** Facts read from this file alone. `facts` adds requests made through the project's API client. */
+  ownFacts: FactSite[];
 }
 
 /** The place that declares a name, after following every re-export. */
@@ -128,6 +131,7 @@ export class CodeIndex {
       if (!parsed) continue;
       this.filesByPath.set(absolutePath, Object.assign(parsed, {
         absolutePath,
+        ownFacts: (parsed as Partial<IndexedFile>).ownFacts ?? parsed.facts,
         path: toDisplayPath(this.displayRoot, absolutePath),
         appPath: mod.relativePath,
         side: client.has(absolutePath) || isPagesClient(mod) || callsClientHook(mod) ? 'client' as const : 'server' as const,
@@ -136,6 +140,9 @@ export class CodeIndex {
     this.origins = new Map();
     this.targets = new Map();
     this.routeMap = undefined;
+    // Copies, because a constant in another file can complete a URL and change later.
+    for (const file of this.filesByPath.values()) file.facts = file.ownFacts.map((site) => ({ ...site }));
+    for (const [file, sites] of findClientRequests(this)) this.filesByPath.get(file)!.facts.push(...sites);
   }
 
   byAppPath(appPath: string): IndexedFile | undefined {
