@@ -169,7 +169,7 @@ nextdevtool --help
 
 ## Contributing
 
-Bug reports and pull requests are welcome on [GitHub](https://github.com/ktesting-cloud/nextdevtool). Start with the [contributing guide](https://github.com/ktesting-cloud/nextdevtool/blob/main/CONTRIBUTING.md).
+Bug reports and pull requests are welcome on [GitHub](https://github.com/nandeeswaran97/nextdevtool). Start with the [contributing guide](https://github.com/nandeeswaran97/nextdevtool/blob/main/CONTRIBUTING.md).
 
 ## License
 

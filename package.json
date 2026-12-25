@@ -32,11 +32,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ktesting-cloud/nextdevtool.git"
+    "url": "git+https://github.com/nandeeswaran97/nextdevtool.git"
   },
-  "homepage": "https://github.com/ktesting-cloud/nextdevtool#readme",
+  "homepage": "https://github.com/nandeeswaran97/nextdevtool#readme",
   "bugs": {
-    "url": "https://github.com/ktesting-cloud/nextdevtool/issues"
+    "url": "https://github.com/nandeeswaran97/nextdevtool/issues"
   },
   "engines": {
     "node": ">=22.12.0"

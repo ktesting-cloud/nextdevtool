@@ -343,7 +343,7 @@ test('the dashboard finds the project dev server, compresses the snapshot and st
 
 test('the npm package links to its public repository', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-  const repo = 'https://github.com/ktesting-cloud/nextdevtool';
+  const repo = 'https://github.com/nandeeswaran97/nextdevtool';
   assert.deepEqual(pkg.repository, { type: 'git', url: `git+${repo}.git` });
   assert.equal(pkg.homepage, `${repo}#readme`);
   assert.deepEqual(pkg.bugs, { url: `${repo}/issues` });
