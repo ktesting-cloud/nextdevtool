@@ -4,7 +4,7 @@ Bug reports, ideas and pull requests are welcome. Please follow the [code of con
 
 ## Report a bug
 
-Open an [issue](https://github.com/ktesting-cloud/nextdevtool/issues) with:
+Open an [issue](https://github.com/nandeeswaran97/nextdevtool/issues) with:
 
 - the output of `nextdevtool --version` and `node --version`
 - the Next.js version of the project
@@ -18,7 +18,7 @@ Remove private code, tokens and internal URLs first. Report security problems pr
 You need Node.js 22.12 or later.
 
 ```sh
-git clone https://github.com/ktesting-cloud/nextdevtool.git
+git clone https://github.com/nandeeswaran97/nextdevtool.git
 cd nextdevtool
 npm ci
 npm run build
