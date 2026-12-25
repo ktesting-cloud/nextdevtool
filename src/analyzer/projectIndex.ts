@@ -1,6 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { escape as escapeGlob, glob } from 'glob';
+import type { ParseResult } from 'oxc-parser';
 import type { PackageUse, ProjectSnapshot } from '../types.js';
 import { buildDirectory, isIgnoredSource } from './ignoredPaths.js';
 import { ImportResolver, normalizePath } from './importResolver.js';
@@ -15,7 +16,7 @@ import {
   type ProjectMetadata,
   type StyleSource,
 } from './projectScanner.js';
-import { parseSource, type ScannedModule } from './sourceFacts.js';
+import { parseSource, type ScannedModule, type SourceFacts } from './sourceFacts.js';
 import type { Workspace } from './workspace.js';
 
 const SOURCE_GLOBS = '**/*.{ts,tsx,js,jsx,mjs,cjs}';
@@ -38,6 +39,8 @@ export interface ProjectIndexOptions {
   evaluateConfig?: boolean;
   /** See SnapshotBuildOptions.renderedByLimit. Unset keeps every route. */
   renderedByLimit?: number;
+  /** Receives each file with its syntax tree as it is parsed. */
+  onParse?: (file: string, source: string, result: ParseResult, facts: SourceFacts) => void;
 }
 
 export interface ProjectChange {
@@ -80,6 +83,25 @@ export class ProjectIndex {
     await this.resolveImports(this.modules.values());
     this.styles = await this.readStyles();
     return this.materialize(started, 'initial', initialParseCount);
+  }
+
+  scannedModules(): ReadonlyMap<string, ScannedModule> {
+    return this.modules;
+  }
+
+  /** Resolve an import to a scanned file. Undefined for packages and files outside the scan. */
+  resolveScanned(fromFile: string, specifier: string): string | undefined {
+    const known = this.modules.get(fromFile)?.importTargets?.get(specifier);
+    if (known) return known;
+    const hit = this.resolver.resolve(fromFile, specifier);
+    return hit && this.modules.has(hit) ? hit : undefined;
+  }
+
+  /** Source files on disk now: the app's, and those of the shared packages in use. */
+  async listCurrentFiles(): Promise<string[]> {
+    const shared = await Promise.all([...this.sharedDirectories()].map((cwd) =>
+      glob(SOURCE_GLOBS, { cwd, absolute: true, nodir: true, ignore: IGNORE })));
+    return [...await this.listSourceFiles(), ...shared.flat().map(normalizePath)];
   }
 
   async applyChange(kind: FileChange, filePath: string): Promise<ProjectSnapshot> {
@@ -141,12 +163,7 @@ export class ProjectIndex {
   /** Stylesheets of the app and of the shared packages it imports. They can name public files in `url()`. */
   private async readStyles(): Promise<StyleSource[]> {
     if (!this.metadata?.assets.files.length) return [];
-    const shared = new Set<string>();
-    for (const mod of this.modules.values()) {
-      const owner = mod.workspacePackage ? this.resolver.sharedPackage(mod.absolutePath) : undefined;
-      if (owner) shared.add(owner.directory);
-    }
-    const lists = await Promise.all([this.root, ...shared].map((cwd) => glob('**/*.{css,scss,sass,less}', {
+    const lists = await Promise.all([this.root, ...this.sharedDirectories()].map((cwd) => glob('**/*.{css,scss,sass,less}', {
       cwd,
       absolute: true,
       nodir: true,
@@ -161,6 +178,15 @@ export class ProjectIndex {
       }));
     }
     return styles.sort((a, b) => a.file.localeCompare(b.file));
+  }
+
+  private sharedDirectories(): Set<string> {
+    const shared = new Set<string>();
+    for (const mod of this.modules.values()) {
+      const owner = mod.workspacePackage ? this.resolver.sharedPackage(mod.absolutePath) : undefined;
+      if (owner) shared.add(owner.directory);
+    }
+    return shared;
   }
 
   private ignoredGlobs(cwd: string): string[] {
@@ -191,7 +217,8 @@ export class ProjectIndex {
     }
 
     const relative = this.toRelative(absolute);
-    const facts = parseSource(absolute, source);
+    const { onParse } = this.options;
+    const facts = parseSource(absolute, source, onParse && ((result, parsed) => onParse(absolute, source, result, parsed)));
     this.parsedFiles.push(relative);
     const owner = this.resolver.sharedPackage(absolute);
     this.modules.set(absolute, {

@@ -225,7 +225,12 @@ function parseSync(filename: string, source: string, options: ParserOptions): Pa
   return oxcParseSync(filename, source, options);
 }
 
-export function parseSource(filename: string, source: string): SourceFacts {
+/** `onParse` receives the syntax tree of a file that parsed, before it is dropped. */
+export function parseSource(
+  filename: string,
+  source: string,
+  onParse?: (result: ParseResult, facts: SourceFacts) => void,
+): SourceFacts {
   const lang = langFor(filename);
   try {
     let result = parseSync(filename, source, { lang, sourceType: 'module', astType: 'ts' });
@@ -236,7 +241,9 @@ export function parseSource(filename: string, source: string): SourceFacts {
         result = retry;
       }
     }
-    return factsFromParse(source, result);
+    const facts = factsFromParse(source, result);
+    onParse?.(result, facts);
+    return facts;
   } catch {
     return emptyFacts();
   }

@@ -1,0 +1,366 @@
+import path from 'node:path';
+import { discoverWorkspace, selectWorkspaceApp } from '../analyzer/workspace.js';
+import { CodeIndex, type IndexedFile, type Reference } from '../search/codeIndex.js';
+import type { CodeScope, Token } from '../search/fileIndex.js';
+import {
+  describeEndpointPlace, endpointLabel, findDefinitions, functionName, KINDS, lineStart, packageReferences, referencesTo,
+  SearchError, searchCode, traceApi, type Hit, type SearchOptions, type SymbolPlace,
+} from '../search/search.js';
+import { Translations } from '../search/translations.js';
+import type { McpTool } from './stdio.js';
+
+const MAX_LIMIT = 100;
+const MAX_LINE = 160;
+const MAX_SOURCE_LINES = 200;
+
+const limit = { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: 'How many results to return. Default 20.' };
+const offset = { type: 'integer', minimum: 0, description: 'Results to skip, to read the next page.' };
+
+export const INSTRUCTIONS = 'Search the source of this Next.js app by meaning. Results give a file and line, so read_symbol or a short read of the file is enough after a search. ' +
+  'It covers the app and the workspace packages it imports, not node_modules. Files changed on disk are picked up on the next call. No dev server is needed.';
+
+export const TOOLS: readonly McpTool[] = [
+  {
+    name: 'search_code',
+    title: 'Search code',
+    description: 'Find names, on-screen text, hooks, requests, API handlers, env reads or any line of code. Results are sorted by what they are: definitions first, then uses, text, types, strings and comments. ' +
+      'Partial and shortened names work ("usr card" finds UserCard). Text from translation files leads to the t() call that shows it. Filters combine, and the query can be left out when kind, url or inside is set. ' +
+      'Examples: {"query":"Save changes","kind":"text"}; {"kind":"fetch","url":"/api/users","in":"client"}; {"kind":"hook","query":"useEffect","route":"/dashboard"}; {"kind":"fetch","inside":"useEffect"}.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'A name, words, screen text, a path such as /api/users, or a piece of code.' },
+        kind: {
+          type: 'string',
+          enum: [...KINDS],
+          description: 'definition: any declaration. component: component declarations. usage: calls, elements and other uses. type: type declarations and uses. text: text people see on screen. ' +
+            'string: other strings. hook: hook calls. fetch: requests (fetch, axios, ky, SWR, React Query, WebSocket). handler: route handlers and server actions. route: pages and layouts. ' +
+            'env: process.env reads. cache: "use cache", cacheLife and cacheTag. code: literal text on any line.',
+        },
+        in: { type: 'string', enum: ['client', 'server'], description: 'Only files that run in the browser, or only files that run on the server.' },
+        route: { type: 'string', description: 'Only code that this page or handler uses, layouts included. For example /dashboard or /users/[id].' },
+        url: { type: 'string', description: 'Only requests, handlers and pages at or below this URL path. A host such as api.stripe.com also works.' },
+        inside: { type: 'string', description: 'Only code inside a function, a call or an element with this name, such as useEffect, UserCard or Dialog.' },
+        path: { type: 'string', description: 'Only files whose path contains this text or fits this glob, such as components/ or **/*.test.ts.' },
+        limit,
+        offset,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'find_references',
+    title: 'Find references',
+    description: 'List every use of a component, function, hook, type or variable across files. Follows imports, so uses under another name, through index files and through next/dynamic are included, and other things with the same name are not. Also works for names from packages, such as useRouter.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Exact name.' },
+        file: { type: 'string', description: 'File that declares it. Needed when more than one file declares the name.' },
+        limit,
+        offset,
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'trace_api',
+    title: 'Trace an API path',
+    description: 'Show the handlers behind an API path and every place in the app that calls it, including URLs built with a template such as `/api/users/${id}`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'A path such as /api/users/123 or /api/users/[id].' },
+        limit,
+        offset,
+      },
+      required: ['url'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'read_symbol',
+    title: 'Read one symbol',
+    description: `Return the source of one function, component, type or variable with line numbers, instead of the whole file. Give a name, or a file and line to get the function around that line. Up to ${MAX_SOURCE_LINES} lines.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Exact name.' },
+        file: { type: 'string', description: 'File path, as shown in results.' },
+        line: { type: 'integer', minimum: 1, description: 'Line inside the function to read. Needs file.' },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+export interface CodeToolsOptions {
+  /** Folder the server was started for. */
+  directory: string;
+  app?: string;
+  /** Folder that paths in results start from. */
+  displayRoot: string;
+}
+
+/** The search tools for one Next.js app. The app is found and scanned on the first call, or by `warmUp`. */
+export class CodeTools {
+  private opened: Promise<{ index: CodeIndex; translations: Translations }> | undefined;
+
+  constructor(private readonly options: CodeToolsOptions) {}
+
+  async warmUp(): Promise<void> {
+    await this.open();
+  }
+
+  async call(name: string, args: Record<string, unknown>): Promise<string> {
+    checkArguments(name, args);
+    const { index, translations } = await this.open();
+    if (name === 'search_code') return search(index, translations, args as SearchOptions);
+    if (name === 'find_references') return references(index, args as unknown as ReferenceArguments);
+    if (name === 'trace_api') return trace(index, args as unknown as TraceArguments);
+    return readSymbol(index, args as SymbolArguments);
+  }
+
+  private async open() {
+    // A failed start is not kept, so the next call tries again after the project is fixed.
+    this.opened ??= this.create().catch((error: unknown) => {
+      this.opened = undefined;
+      throw error;
+    });
+    const ready = await this.opened;
+    await ready.index.refresh();
+    return ready;
+  }
+
+  private async create() {
+    const workspace = await discoverWorkspace(this.options.directory);
+    const app = selectWorkspaceApp(workspace, this.options.directory, this.options.app);
+    return { index: new CodeIndex(app.directory, workspace, this.options.displayRoot), translations: new Translations(app.directory) };
+  }
+}
+
+interface Paging { limit?: number; offset?: number }
+interface ReferenceArguments extends Paging { name: string; file?: string }
+interface TraceArguments extends Paging { url: string }
+interface SymbolArguments { name?: string; file?: string; line?: number }
+
+interface PropertySchema { type: string; enum?: string[]; minimum?: number; maximum?: number }
+
+/** Check a call against the tool's own schema, so the agent gets a message it can act on. */
+function checkArguments(name: string, args: Record<string, unknown>): void {
+  const schema = TOOLS.find((tool) => tool.name === name)!.inputSchema as { properties: Record<string, PropertySchema>; required?: string[] };
+  for (const [key, value] of Object.entries(args)) {
+    const property = Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined;
+    if (!property) throw new SearchError(`Unknown argument "${key}". ${name} takes ${Object.keys(schema.properties).join(', ')}.`);
+    if (value === undefined || value === null) {
+      delete args[key];
+      continue;
+    }
+    if (property.type === 'integer') {
+      const { minimum = -Infinity, maximum = Infinity } = property;
+      if (!Number.isInteger(value) || (value as number) < minimum || (value as number) > maximum) {
+        throw new SearchError(`"${key}" must be a whole number${maximum === Infinity ? ` of at least ${minimum}` : ` from ${minimum} to ${maximum}`}.`);
+      }
+    } else if (typeof value !== 'string') throw new SearchError(`"${key}" must be a string.`);
+    else if (property.enum && !property.enum.includes(value)) throw new SearchError(`"${key}" must be one of ${property.enum.join(', ')}.`);
+  }
+  for (const key of schema.required ?? []) {
+    if (typeof args[key] !== 'string' || !(args[key] as string).trim()) throw new SearchError(`"${key}" is required.`);
+  }
+}
+
+async function search(index: CodeIndex, translations: Translations, args: SearchOptions): Promise<string> {
+  const { hits, total, counts, note } = await searchCode(index, translations, args);
+  if (!total) return 'No matches. Try fewer words, another kind, or fewer filters.';
+  const summary = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([kind, count]) => `${count} ${kind}`).join(', ');
+  return [
+    `${total} ${total === 1 ? 'match' : 'matches'} (${summary})${pageNote(hits.length, total, args.offset)}`,
+    ...(note ? [note] : []),
+    '',
+    ...hits.map((hit) => printHit(index, hit)),
+  ].join('\n');
+}
+
+function references(index: CodeIndex, args: ReferenceArguments): string {
+  const places = findDefinitions(index, args.name, args.file);
+  if (!places.length) return packageUses(index, args);
+  if (places.length > 1) {
+    const rows = places.slice(0, 15).map((place) => {
+      const count = referencesTo(index, place).filter(({ token }) => token.role !== 'import').length;
+      return `${placeOf(place.file, place.definition.start)}  ${place.definition.kind} ${args.name} · ${count} ${count === 1 ? 'use' : 'uses'}`;
+    });
+    const sameFile = places.every((place) => place.file === places[0]!.file);
+    return [
+      `${places.length} declarations are named ${args.name}. ${sameFile ? 'They are in one file, so use search_code with inside to pick one.' : 'Pass file to list the uses of one.'}`,
+      ...rows,
+      ...(places.length > rows.length ? [`${places.length - rows.length} more are not shown.`] : []),
+    ].join('\n');
+  }
+  const place = places[0]!;
+  const found = referencesTo(index, place);
+  const { definition, file } = place;
+  const heading = `${definition.kind} ${args.name} is declared at ${placeOf(file, definition.start)}${definition.member ? '. Uses are matched by member name, so another object with the same key can appear' : ''}`;
+  return printReferences(heading, found, args);
+}
+
+function packageUses(index: CodeIndex, args: ReferenceArguments): string {
+  if (args.file) throw new SearchError(`${args.name} is not declared in ${args.file}.`);
+  const packages = packageReferences(index, args.name);
+  if (!packages.size) throw new SearchError(`Nothing in the scanned files declares or imports ${args.name}. Names are case-sensitive here. search_code also finds partial names.`);
+  const names = [...packages.keys()].sort();
+  return printReferences(`${args.name} comes from ${names.join(', ')}`, names.flatMap((name) => packages.get(name)!), args);
+}
+
+function printReferences(heading: string, found: Reference[], args: Paging): string {
+  const uses = found.filter(({ token }) => token.role !== 'import');
+  const imports = found.filter(({ token }) => token.role === 'import');
+  const files = new Set(uses.map(({ file }) => file)).size;
+  const rank = (token: Token) => token.role === 'type' ? 1 : 0;
+  uses.sort((a, b) => rank(a.token) - rank(b.token) || (a.file.path < b.file.path ? -1 : a.file.path > b.file.path ? 1 : a.token.start - b.token.start));
+  const from = args.offset ?? 0;
+  const page = uses.slice(from, from + (args.limit ?? 20));
+  const lines = page.map(({ file, token }) => {
+    const parts = [token.role === 'type' ? 'type' : token.detail === 'element' ? `<${token.name}>` : token.detail === 'call' ? `${token.name}()` : `${token.name}${token.detail ? ` (${token.detail})` : ''}`];
+    const around = functionName(token.scope);
+    if (around) parts.push(`in ${around}`);
+    parts.push(file.side);
+    return `${placeOf(file, token.start)}  ${parts.join(' · ')}\n    ${lineText(file, token.start)}`;
+  });
+  const summary = uses.length ? `${uses.length} ${uses.length === 1 ? 'use' : 'uses'} in ${files} ${files === 1 ? 'file' : 'files'}` : 'No uses found';
+  const importFiles = [...new Set(imports.map(({ file }) => file))].filter((file) => !uses.some((use) => use.file === file));
+  return [
+    `${heading}.`,
+    `${summary}${pageNote(page.length, uses.length, args.offset)}`,
+    ...(lines.length ? ['', ...lines] : []),
+    ...(importFiles.length ? ['', `Imported or re-exported without another use in: ${importFiles.slice(0, 10).map((file) => file.path).join(', ')}${importFiles.length > 10 ? ` and ${importFiles.length - 10} more` : ''}`] : []),
+  ].join('\n');
+}
+
+function trace(index: CodeIndex, args: TraceArguments): string {
+  const { handlers, callers } = traceApi(index, args.url);
+  const from = args.offset ?? 0;
+  const page = callers.slice(from, from + (args.limit ?? 20));
+  return [
+    handlers.length ? 'Handlers' : `No handler in this app answers ${args.url}. A rewrite or another service may.`,
+    ...handlers.map((item) => {
+      const inputs = item.request.map((input) => `${input.source} ${input.name}`);
+      return `${describeEndpointPlace(index, item)}  ${endpointLabel(item).replace(/^handler /, '')}${inputs.length ? ` · reads ${inputs.join(', ')}` : ''}`;
+    }),
+    '',
+    callers.length ? `Callers: ${callers.length}${pageNote(page.length, callers.length, args.offset)}` : 'No request in the scanned files goes to this path. Requests through a custom client, or to a URL the source does not show, are not counted.',
+    ...page.map(({ hit, site, missingMethod }) => {
+      const extra = missingMethod ? `\n    ! no ${site.method} handler at this path` : '';
+      return `${printHit(index, hit)}${extra}`;
+    }),
+  ].join('\n');
+}
+
+function readSymbol(index: CodeIndex, args: SymbolArguments): string {
+  if (args.line !== undefined) {
+    if (!args.file) throw new SearchError('Pass file together with line.');
+    const wanted = args.file.replace(/\\/g, '/').replace(/^\.\//, '');
+    const all = [...index.files.values()];
+    const matches = all.filter((file) => file.path === wanted || file.appPath === wanted || file.absolutePath === args.file);
+    const found = matches.length ? matches : all.filter((file) => file.path.endsWith(`/${wanted}`));
+    if (!found.length) throw new SearchError(`No scanned file is at ${args.file}.`);
+    if (found.length > 1) throw new SearchError(`More than one file ends in ${args.file}:\n${found.slice(0, 10).map((file) => `  ${file.path}`).join('\n')}`);
+    const file = found[0]!;
+    const lines = file.source.replace(/\n$/, '').split('\n').length;
+    if (args.line > lines) throw new SearchError(`${file.path} has ${lines} ${lines === 1 ? 'line' : 'lines'}.`);
+    const start = lineStart(file, args.line);
+    const newline = file.source.indexOf('\n', start);
+    const end = newline === -1 ? file.source.length : newline;
+    // The smallest named function or top-level statement that covers the line.
+    const around = file.definitions
+      .filter((item) => item.from <= end && item.end > start && (item.topLevel || item.kind !== 'variable'))
+      .sort((a, b) => (a.end - a.from) - (b.end - b.from))[0];
+    if (!around) {
+      return `No function or declaration covers line ${args.line} of ${file.path}. The lines around it:\n${numbered(file, lineStart(file, Math.max(1, args.line - 10)), lineStart(file, Math.min(lines, args.line + 10)) + 1)}`;
+    }
+    return printSymbol(index, { file, definition: around });
+  }
+  if (!args.name) throw new SearchError('Pass a name, or a file and line.');
+  const places = findDefinitions(index, args.name, args.file);
+  if (!places.length) throw new SearchError(`Nothing in the scanned files declares ${args.name}. Names are case-sensitive here. search_code also finds partial names.`);
+  if (places.length > 1) {
+    return [`${places.length} declarations are named ${args.name}. Pass file, or file and line, to read one.`,
+      ...places.slice(0, 15).map(({ file, definition }) => `${placeOf(file, definition.start)}  ${definition.kind}`),
+      ...(places.length > 15 ? [`${places.length - 15} more are not shown.`] : [])].join('\n');
+  }
+  return printSymbol(index, places[0]!);
+}
+
+function printSymbol(index: CodeIndex, { file, definition }: SymbolPlace): string {
+  const routes = definition.kind === 'component' ? routeNote(index, file) : '';
+  return `${file.path}  ${definition.kind} ${definition.name} · ${file.side}${routes}\n${numbered(file, definition.from, definition.end)}`;
+}
+
+function numbered(file: IndexedFile, start: number, end: number): string {
+  const first = file.lineAt(start);
+  const from = file.source.lastIndexOf('\n', start - 1) + 1;
+  const newline = file.source.indexOf('\n', Math.max(start, end - 1));
+  const lines = file.source.slice(from, newline === -1 ? undefined : newline).split(/\r?\n/);
+  const shown = lines.slice(0, MAX_SOURCE_LINES).map((line, at) => `${first + at}\t${line}`);
+  if (lines.length > MAX_SOURCE_LINES) shown.push(`… ${lines.length - MAX_SOURCE_LINES} more lines, up to line ${first + lines.length - 1}. Pass file and line to read an inner function.`);
+  return shown.join('\n');
+}
+
+function printHit(index: CodeIndex, hit: Hit): string {
+  const parts = [hit.label];
+  const around = enclosing(hit.scope);
+  if (around) parts.push(`in ${around}`);
+  if (hit.kind !== 'handler' && hit.kind !== 'route') parts.push(hit.file.side);
+  const routes = hit.kind === 'text' || hit.kind === 'component' || (hit.kind === 'definition' && hit.label.startsWith('component')) ? routeNote(index, hit.file) : '';
+  const line = hit.kind === 'route' ? '' : `\n    ${lineText(hit.file, hit.start)}`;
+  return `${placeOf(hit.file, hit.start)}  ${parts.join(' · ')}${routes}${line}${hit.note ? `\n    ${hit.note}` : ''}`;
+}
+
+/** `UserCard > useEffect`: the named function, and the call inside it when there is one. */
+function enclosing(scope: CodeScope | undefined): string | undefined {
+  const owner = functionName(scope);
+  for (let current = scope; current && current.kind !== 'function'; current = current.parent) {
+    if (current.kind === 'call') return owner ? `${owner} > ${current.name}` : current.name;
+  }
+  return owner;
+}
+
+function routeNote(index: CodeIndex, file: IndexedFile): string {
+  const routes = index.routesOf(file.absolutePath);
+  const pages = routes.filter((route) => route.kind === 'page');
+  const names = [...new Set((pages.length ? pages : routes.filter((route) => route.kind !== 'route' && route.kind !== 'api')).map((route) => pages.length ? route.path : `${route.path} (${route.kind})`))];
+  if (!names.length) return '';
+  return ` · on ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more pages` : ''}`;
+}
+
+function placeOf(file: IndexedFile, start: number): string {
+  return `${file.path}:${file.lineAt(start)}`;
+}
+
+function lineText(file: IndexedFile, start: number): string {
+  const from = file.source.lastIndexOf('\n', start - 1) + 1;
+  const newline = file.source.indexOf('\n', start);
+  const line = file.source.slice(from, newline === -1 ? undefined : newline);
+  const text = line.trim();
+  if (text.length <= MAX_LINE) return text;
+  // Keep the match in view on a long line.
+  const at = start - from - (line.length - line.trimStart().length);
+  const first = Math.max(0, Math.min(at - 40, text.length - MAX_LINE));
+  return `${first ? '…' : ''}${text.slice(first, first + MAX_LINE)}${first + MAX_LINE < text.length ? '…' : ''}`;
+}
+
+function pageNote(shown: number, total: number, from = 0): string {
+  if (shown === total) return '';
+  if (!shown) return `. None from ${from} on`;
+  const more = from + shown < total ? `. Pass offset ${from + shown} for more` : '';
+  return `. Showing ${from + 1} to ${from + shown}${more}`;
+}
+
+/** Folder that result paths start from: where the agent works, unless that is outside the project. */
+export function chooseDisplayRoot(cwd: string, directory: string): string {
+  const relative = path.relative(cwd, directory);
+  const outside = relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+  const above = path.relative(directory, cwd);
+  const inside = above !== '..' && !above.startsWith(`..${path.sep}`) && !path.isAbsolute(above);
+  return outside && !inside ? directory : cwd;
+}

@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { CodeTools, chooseDisplayRoot } from '../dist/mcp/codeTools.js';
+import { fitRoute, readRequestPath } from '../dist/search/urls.js';
+
+async function write(root, file, content) {
+  const absolute = path.join(root, file);
+  await mkdir(path.dirname(absolute), { recursive: true });
+  await writeFile(absolute, content);
+}
+
+const FILES = {
+  'package.json': JSON.stringify({ name: 'shop', dependencies: { next: '16.0.1' } }),
+  'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./*'] } } }),
+  'app/layout.tsx': "import { Shell } from '@/components/shell';\nexport default function RootLayout({ children }) { return <Shell>{children}</Shell>; }",
+  'app/dashboard/page.tsx': [
+    "import dynamic from 'next/dynamic';",
+    "import { Card as Tile } from '@/components';",
+    "import type { User } from '@/lib/types';",
+    "const Chart = dynamic(() => import('@/components/chart').then((mod) => mod.Chart));",
+    'export default function DashboardPage({ user }: { user: User }) {',
+    '  return <main><h1>Your team&apos;s\n    numbers</h1><Tile user={user} /><Chart /></main>;',
+    '}',
+  ].join('\n'),
+  'app/users/page.tsx': "import * as UI from '@/components';\nexport default function UsersPage() { return <UI.Card user={null} />; }",
+  'app/api/users/route.ts': 'export async function GET() { return Response.json([]); }\nexport async function POST() { return Response.json({}); }',
+  'app/api/users/[id]/route.ts': 'export async function GET() { return Response.json(process.env.API_SECRET); }',
+  'components/index.ts': "export { default as Card } from './user-card';\nexport * from './save-button';",
+  'components/shell.tsx': "export function Shell({ children }) { return <div title=\"Main area\">{children}</div>; }",
+  'components/chart.tsx': "'use client';\nexport function Chart() { return <svg />; }",
+  'components/user-card.tsx': [
+    "'use client';",
+    "import { memo, useEffect, useState } from 'react';",
+    "import type { User } from '../lib/types';",
+    '/** Shows one person. */',
+    'function UserCard({ user }: { user: User }) {',
+    '  const [name, setName] = useState(user.name);',
+    '  useEffect(() => {',
+    '    fetch(`/api/users/${user.id}?full=1`).then((res) => res.json()).then((data) => setName(data.name));',
+    '  }, [user.id]);',
+    "  const remove = async () => { await fetch(`/api/users/${user.id}`, { method: 'DELETE' }); };",
+    '  return <button onClick={remove}>{name}</button>;',
+    '}',
+    'export default memo(UserCard);',
+  ].join('\n'),
+  'components/save-button.tsx': [
+    "'use client';",
+    "import useSWR from 'swr';",
+    "import { useTranslations } from 'next-intl';",
+    'export function SaveButton({ query }) {',
+    "  const t = useTranslations('settings');",
+    '  const { data } = useSWR(query ? `/api/users${query}` : null);',
+    "  return <button placeholder=\"Pick a user\">{t('save')}{data ? 'All done' : null}</button>;",
+    '}',
+  ].join('\n'),
+  // A different Card, which must not be mixed up with the one above.
+  'components/other/card.tsx': 'export function Card() { return <i>Other card</i>; }\nexport const Pair = () => <Card />;',
+  // No directive, and a server page imports this file for its constant.
+  'lib/use-orders.ts': "import useSWR from 'swr';\nexport const PAGE_SIZE = 20;\nexport function useOrders() { return useSWR('/api/orders'); }",
+  'app/orders/page.tsx': "import { PAGE_SIZE } from '@/lib/use-orders';\nexport default function OrdersPage() { return <p>{PAGE_SIZE}</p>; }",
+  'lib/types.ts': 'export interface User { id: string; name: string }',
+  'lib/server.ts': [
+    'export const api = { async loadUsers() { return fetch("https://api.example.com/v1/users"); } };',
+    'export function shadow(api: string) { return api; }',
+    "export const total = [1, 2].reduce((sum, item) => sum + item, 0);",
+  ].join('\n'),
+  'messages/en.json': JSON.stringify({ settings: { save: 'Save changes' }, profile: { save: 'Store profile' } }),
+};
+
+async function setup(t, extra = {}) {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'nextdevtool-search-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await Promise.all(Object.entries({ ...FILES, ...extra }).map(([file, content]) => write(root, file, content)));
+  const tools = new CodeTools({ directory: root, displayRoot: root });
+  /** Result lines that start with a file and line. */
+  const places = (text) => text.split('\n').filter((line) => /^\S+:\d+ {2}/.test(line));
+  return { root, call: (name, args) => tools.call(name, args), places };
+}
+
+test('search_code puts the definition first and labels every match by role', async (t) => {
+  const { call, places } = await setup(t);
+  const result = await call('search_code', { query: 'UserCard' });
+  assert.match(places(result)[0], /^components\/user-card\.tsx:5 {2}component UserCard · client · on \/dashboard, \/users$/);
+  assert.match(result, /components\/user-card\.tsx:13 {2}usage UserCard/);
+
+  assert.match(places(await call('search_code', { query: 'usr crd' }))[0], /component UserCard/);
+  assert.match(places(await call('search_code', { query: 'user card' }))[0], /component UserCard/);
+  assert.match(places(await call('search_code', { query: 'User', kind: 'type' }))[0], /^lib\/types\.ts:1 {2}type User/);
+  assert.match(await call('search_code', { query: 'one person', kind: 'comment' }), /user-card\.tsx:4/);
+  assert.match(places(await call('search_code', { query: 'total', kind: 'definition' }))[0], /variable total/);
+  assert.match(await call('search_code', { query: 'zzqqxx' }), /^No matches/);
+});
+
+test('search_code finds screen text, also when JSX splits it or a translation file holds it', async (t) => {
+  const { call, places } = await setup(t);
+  assert.match(places(await call('search_code', { query: "team's numbers", kind: 'text' }))[0], /^app\/dashboard\/page\.tsx:6 .*in DashboardPage.*on \/dashboard/);
+  assert.match(await call('search_code', { query: 'pick a user', kind: 'text' }), /save-button\.tsx:7 {2}text \(placeholder prop\)/);
+  assert.match(await call('search_code', { query: 'all done', kind: 'text' }), /save-button\.tsx:7/);
+
+  const saved = await call('search_code', { query: 'save changes' });
+  assert.match(places(saved)[0], /^components\/save-button\.tsx:7 {2}text through t\('save'\) · in SaveButton/);
+  assert.match(saved, /"Save changes" is settings\.save in messages\/en\.json/);
+  // The same last key in another namespace is a different message.
+  assert.doesNotMatch(await call('search_code', { query: 'Store profile' }), /save-button/);
+});
+
+test('search_code filters combine: kind, url, side, route and the code around a match', async (t) => {
+  const { call, places } = await setup(t);
+  const inEffect = places(await call('search_code', { kind: 'fetch', inside: 'useEffect' }));
+  assert.equal(inEffect.length, 1);
+  assert.match(inEffect[0], /user-card\.tsx:8 {2}request fetch GET \/api\/users\/\{user\.id\}\?full=1 · in UserCard > useEffect · client/);
+
+  const client = await call('search_code', { kind: 'fetch', url: '/api/users', in: 'client' });
+  assert.deepEqual(places(client).map((line) => line.split(' ')[0]).sort(), ['components/save-button.tsx:6', 'components/user-card.tsx:10', 'components/user-card.tsx:8']);
+  // The part after `users` can only be a query string, so the list handler answers.
+  assert.match(client, /save-button\.tsx:6 .*\n.*\n {4}→ app\/api\/users\/route\.ts:1\n/);
+  assert.match(client, /has no DELETE handler/);
+
+  assert.match(await call('search_code', { kind: 'fetch', url: '/api/orders', in: 'client' }), /use-orders\.ts:3/);
+  assert.match(places(await call('search_code', { kind: 'fetch', url: 'api.example.com' }))[0], /^lib\/server\.ts:1 .*in loadUsers · server/);
+  assert.match(await call('search_code', { kind: 'hook', query: 'useEffect', route: '/dashboard' }), /user-card\.tsx:7/);
+  assert.match(await call('search_code', { kind: 'component', query: 'Shell', route: '/dashboard' }), /shell\.tsx:1/);
+  assert.match(await call('search_code', { kind: 'component', query: 'Chart', route: '/dashboard' }), /chart\.tsx:2/);
+  // The barrel lists SaveButton too, but no page uses it.
+  assert.match(await call('search_code', { kind: 'component', query: 'SaveButton', route: '/dashboard' }), /^No matches/);
+  assert.match(await call('search_code', { kind: 'env' }), /env API_SECRET/);
+  assert.match(places(await call('search_code', { query: '/api/users', kind: 'handler' }))[0], /handler GET \/api\/users$/);
+  assert.match(places(await call('search_code', { query: 'res.json()' }))[0], /user-card\.tsx:8 {2}code · in UserCard/);
+  assert.match(await call('search_code', { query: 'Card', kind: 'definition', path: 'components/other/**' }), /^1 match /);
+});
+
+test('search_code pages through results', async (t) => {
+  const { call, places } = await setup(t);
+  const all = places(await call('search_code', { query: 'user', limit: 100 }));
+  const first = await call('search_code', { query: 'user', limit: 3 });
+  const second = await call('search_code', { query: 'user', limit: 3, offset: 3 });
+  assert.match(first, /Showing 1 to 3\. Pass offset 3 for more/);
+  assert.deepEqual([...places(first), ...places(second)], all.slice(0, 6));
+});
+
+test('find_references follows renames, barrels, namespaces and next/dynamic', async (t) => {
+  const { call, places } = await setup(t);
+  const card = await call('find_references', { name: 'UserCard' });
+  assert.deepEqual(places(card).map((line) => line.split(' · ')[0]), [
+    'app/dashboard/page.tsx:7  <Tile>',
+    'app/users/page.tsx:2  <Card>',
+    'components/user-card.tsx:13  UserCard',
+  ]);
+  assert.match(await call('find_references', { name: 'Chart' }), /app\/dashboard\/page\.tsx:7 {2}<Chart>/);
+  const other = await call('find_references', { name: 'Card', file: 'components/other/card.tsx' });
+  assert.deepEqual(places(other).map((line) => line.split(' ')[0]), ['components/other/card.tsx:2']);
+  // The parameter `api` hides the exported `api`.
+  assert.match(await call('find_references', { name: 'api', file: 'lib/server.ts' }), /No uses found/);
+  assert.match(await call('find_references', { name: 'User' }), /lib\/types\.ts:1/);
+  const effect = await call('find_references', { name: 'useEffect' });
+  assert.match(effect, /^useEffect comes from react\.\n1 use in 1 file/);
+  await assert.rejects(call('find_references', { name: 'Nope' }), /Nothing in the scanned files declares or imports Nope/);
+});
+
+test('trace_api joins handlers and callers', async (t) => {
+  const { call, places } = await setup(t);
+  const result = await call('trace_api', { url: '/api/users/[id]' });
+  assert.match(result, /^Handlers\napp\/api\/users\/\[id\]\/route\.ts:1 {2}GET \/api\/users\/:id/);
+  assert.match(result, /Callers: 2/);
+  assert.match(result, /user-card\.tsx:10 [^\n]*\n[^\n]*\n {4}! no DELETE handler at this path/);
+  assert.equal(await call('trace_api', { url: '/api/users/42' }), result);
+  assert.equal(places(await call('trace_api', { url: '/api/users' })).length, 3);
+  assert.match(await call('trace_api', { url: '/api/missing' }), /No handler in this app answers/);
+});
+
+test('read_symbol returns one function, by name or by a line inside it', async (t) => {
+  const { call } = await setup(t);
+  const byName = await call('read_symbol', { name: 'UserCard' });
+  assert.match(byName, /^components\/user-card\.tsx {2}component UserCard/);
+  assert.match(byName, /\n5\tfunction UserCard/);
+  assert.match(byName, /\n12\t}$/);
+  assert.equal(await call('read_symbol', { file: 'components/user-card.tsx', line: 8 }), byName);
+  assert.match(await call('read_symbol', { file: 'components/user-card.tsx', line: 10 }), /function remove/);
+  assert.match(await call('read_symbol', { name: 'Card' }), /component Card/);
+  await assert.rejects(call('read_symbol', { file: '../../etc/passwd', line: 1 }), /No scanned file/);
+  await assert.rejects(call('read_symbol', { file: 'lib/types.ts', line: 99 }), /has 1 line\./);
+});
+
+test('files that change on disk are read on the next call', async (t) => {
+  const { root, call } = await setup(t);
+  await call('search_code', { query: 'UserCard' });
+  await write(root, 'components/badge.tsx', 'export function Badge() { return <b>New badge</b>; }');
+  assert.match(await call('search_code', { query: 'Badge' }), /badge\.tsx:1 {2}component Badge/);
+  await write(root, 'components/badge.tsx', '\nexport function Medal() { return <b>New medal</b>; }');
+  assert.match(await call('search_code', { query: 'Medal' }), /badge\.tsx:2 {2}component Medal/);
+  assert.match(await call('search_code', { query: 'Badge', kind: 'definition' }), /^No matches/);
+  await rm(path.join(root, 'components/badge.tsx'));
+  assert.match(await call('search_code', { query: 'Medal' }), /^No matches/);
+});
+
+test('bad arguments and unknown routes give a message the agent can act on', async (t) => {
+  const { call } = await setup(t);
+  await assert.rejects(call('search_code', {}), /Pass a query/);
+  await assert.rejects(call('search_code', { query: 'x', kind: 'nope' }), /"kind" must be one of definition/);
+  await assert.rejects(call('search_code', { query: 'x', limit: 0 }), /whole number from 1 to 100/);
+  await assert.rejects(call('search_code', { q: 'x' }), /Unknown argument "q"/);
+  await assert.rejects(call('search_code', { query: 'x', route: '/dashbord/users' }), /No route matches \/dashbord\/users\. Similar routes:\n {2}\/users/);
+  await assert.rejects(call('find_references', {}), /"name" is required/);
+});
+
+test('request paths match routes in the order Next.js picks them', () => {
+  const fit = (route, url) => fitRoute(route, readRequestPath(url).segments);
+  assert.ok(fit('/api/users/me', '/api/users/me') > fit('/api/users/:id', '/api/users/me'));
+  assert.ok(fit('/api/users/:id', '/api/users/me') > fit('/api/*rest', '/api/users/me'));
+  assert.equal(fit('/api/users/me', '/api/users/{id}'), undefined);
+  assert.notEqual(fit('/api/docs/*slug?', '/api/docs'), undefined);
+  assert.equal(fit('/api/docs/*slug', '/api/docs'), undefined);
+  assert.deepEqual(readRequestPath('{origin}/api/users?x=1'), { segments: ['api', 'users'] });
+  assert.equal(readRequestPath('https://api.example.com/v1').host, 'api.example.com');
+  assert.deepEqual(readRequestPath('/base/api/users', '/base').segments, ['api', 'users']);
+});
+
+test('result paths start where the agent works', () => {
+  const root = path.resolve('/work/repo');
+  assert.equal(chooseDisplayRoot(root, path.join(root, 'apps/web')), root);
+  assert.equal(chooseDisplayRoot(path.join(root, 'apps/web'), root), path.join(root, 'apps/web'));
+  assert.equal(chooseDisplayRoot(path.resolve('/elsewhere'), root), root);
+});

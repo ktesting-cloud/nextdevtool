@@ -6,6 +6,7 @@
 - The remote dashboard mode expects an authenticated HTTPS reverse proxy that preserves the configured public `Host`. Keep the dashboard listener private to that proxy. The proxy is responsible for user authentication and TLS.
 - Use `--evaluate-config` only for trusted projects. Next.js configuration can execute project code and load environment files. Source-only mode is the default and reports environment variable names and read locations.
 - Connect only to a trusted Next.js dev server. `--target` accepts servers on this computer. `--allow-remote-target` lifts that limit, and anyone who can open the dashboard can then send requests to that server through it. The API Explorer sends requests using values you enter. The live feed restricts local log reads to the selected project’s expected Next.js development log. Requests, proxied responses, and MCP responses have size limits.
+- `nextdevtool mcp` answers only the process that started it, over stdin and stdout. It opens no port, never writes files, and does not run project code or read `.env` files. Its results contain source code, which the coding agent may send to its model provider.
 
 ## Pre-release verification
 

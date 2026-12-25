@@ -1338,7 +1338,7 @@ function isSpecialRouteModule(mod: ScannedModule): boolean {
 }
 
 /** Files that Next.js loads itself. Pages Router files are included because Next.js also renders them on the server. */
-function isServerEntry(mod: ScannedModule): boolean {
+export function isServerEntry(mod: ScannedModule): boolean {
   if (mod.workspacePackage) return false;
   return fileRole(mod.relativePath) !== null ||
     stripRouterPrefix(mod.relativePath, ['src/pages/', 'pages/']) !== null ||
