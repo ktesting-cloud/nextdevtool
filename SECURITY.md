@@ -20,7 +20,7 @@ npm audit --omit=dev --audit-level=moderate
 npm pack --dry-run --ignore-scripts
 ```
 
-Review the package contents and test the packed CLI in a clean setup. Dependency audits cover advisories known to the configured npm registry at the time of the check. For an independent vulnerability assessment, share the exact release candidate and deployment configuration with your security reviewer.
+Review the package contents and test the packed CLI in a clean setup. Dependency audits cover advisories known to the configured npm registry at the time of the check. Snyk can list issues that `npm audit` does not, so also check the Snyk page of each runtime dependency. For an independent vulnerability assessment, share the exact release candidate and deployment configuration with your security reviewer.
 
 ## Reporting
 
