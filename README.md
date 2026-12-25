@@ -14,6 +14,7 @@ A local dashboard for Next.js projects. It reads your source and shows the route
 - **Packages** - See declared versions and the files that import each package
 - **Environment variables** - See names and where they are read. Values are never shown.
 - **Assets** - Find files in `public/` that no source file or stylesheet names
+- **Code search for agents** - An MCP server that lets a coding agent find components, screen text, requests and API handlers by file and line
 - **Live** - Follow routes, errors and logs from a running Next.js 16 dev server
 
 ## 🚀 Quick Start
@@ -89,6 +90,39 @@ nextdevtool ./checkout-after --app apps/web --diff before.json > changes.json
 `--json` writes one snapshot to stdout. `--diff` reports added and removed route files, handler methods, and environment reads. Repeated environment reads are counted by variable name, file, and client/server side. Line moves alone produce no changes.
 
 The dashboard and JSON commands inspect source by default. For a trusted project, start the dashboard with `--evaluate-config` to evaluate its Next.js config and load its environment files. This uses the Next.js version installed in the project, so install the project's packages first.
+
+### Give a coding agent smart search (MCP)
+
+`nextdevtool mcp` runs an MCP server on stdio. It parses the project, so a search tells a definition from a use, an import, a type, screen text or a comment, and returns the file and line instead of whole files. It needs no dev server and works next to the MCP server built into Next.js, which covers the running app.
+
+For Claude Code, run this in the project folder:
+
+```bash
+claude mcp add nextdevtool -- npx -y nextdevtool mcp
+```
+
+Other agents take the same command in their MCP settings:
+
+```json
+{
+  "mcpServers": {
+    "nextdevtool": { "command": "npx", "args": ["-y", "nextdevtool", "mcp"] }
+  }
+}
+```
+
+In a monorepo with several Next.js apps, add `--app apps/web`. A project folder can follow `mcp`; without one, the current folder is used.
+
+| Tool | What it does | Example |
+| --- | --- | --- |
+| `search_code` | Finds names, screen text, hooks, requests, handlers, env reads or any line. Filters combine. | `{ "kind": "fetch", "url": "/api/users", "in": "client" }` |
+| `find_references` | Lists every use of a component, function, hook or type, also under another import name | `{ "name": "UserCard" }` |
+| `trace_api` | Shows the handlers at an API path and the code that calls it | `{ "url": "/api/users/[id]" }` |
+| `read_symbol` | Returns one function or component instead of the whole file | `{ "name": "UserCard" }` |
+
+`search_code` filters by `kind`, `in` (client or server), `route`, `url`, `inside` and `path`. `inside` takes the name of a function, call or element, so `{ "kind": "fetch", "inside": "useEffect" }` finds requests made in an effect. Shortened names work too: `usr card` finds `UserCard`. For text that comes from a JSON translation file, the result is the `t()` call that shows it.
+
+The server only reads. It covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
 
 ### Host the dashboard behind an authenticated proxy
 
