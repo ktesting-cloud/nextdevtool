@@ -130,7 +130,7 @@ export class CodeIndex {
         absolutePath,
         path: toDisplayPath(this.displayRoot, absolutePath),
         appPath: mod.relativePath,
-        side: client.has(absolutePath) || isPagesClient(mod) ? 'client' as const : 'server' as const,
+        side: client.has(absolutePath) || isPagesClient(mod) || callsClientHook(mod) ? 'client' as const : 'server' as const,
       }));
     }
     this.origins = new Map();
@@ -305,6 +305,14 @@ function toDisplayPath(root: string, file: string): string {
 function isPagesClient(mod: ScannedModule): boolean {
   const page = /^(?:src\/)?pages\/(.*)$/.exec(mod.relativePath)?.[1];
   return page !== undefined && !mod.workspacePackage && !/^(?:api\/|api\.|_document\.)/.test(page);
+}
+
+/** React hooks that throw in a server component, and SWR, which uses them. */
+const CLIENT_HOOK = /^use(?:State|Effect|Reducer|LayoutEffect|InsertionEffect|EffectEvent|SyncExternalStore|ImperativeHandle|Ref|Context|Transition|DeferredValue|Optimistic|ActionState|FormStatus|SWR\w*)$/;
+
+/** A file without `'use client'` that a server file imports still runs in the browser when it calls one of these. */
+function callsClientHook(mod: ScannedModule): boolean {
+  return mod.facts.hookCalls.some((call) => CLIENT_HOOK.test(call.name.split('.').pop()!));
 }
 
 /** Name for `export default () => ...`: the file name, or the folder for an index, page or route file. */

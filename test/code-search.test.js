@@ -58,6 +58,9 @@ const FILES = {
   ].join('\n'),
   // A different Card, which must not be mixed up with the one above.
   'components/other/card.tsx': 'export function Card() { return <i>Other card</i>; }\nexport const Pair = () => <Card />;',
+  // No directive, and a server page imports this file for its constant.
+  'lib/use-orders.ts': "import useSWR from 'swr';\nexport const PAGE_SIZE = 20;\nexport function useOrders() { return useSWR('/api/orders'); }",
+  'app/orders/page.tsx': "import { PAGE_SIZE } from '@/lib/use-orders';\nexport default function OrdersPage() { return <p>{PAGE_SIZE}</p>; }",
   'lib/types.ts': 'export interface User { id: string; name: string }',
   'lib/server.ts': [
     'export const api = { async loadUsers() { return fetch("https://api.example.com/v1/users"); } };',
@@ -116,6 +119,7 @@ test('search_code filters combine: kind, url, side, route and the code around a 
   assert.match(client, /save-button\.tsx:6 .*\n.*\n {4}→ app\/api\/users\/route\.ts:1\n/);
   assert.match(client, /has no DELETE handler/);
 
+  assert.match(await call('search_code', { kind: 'fetch', url: '/api/orders', in: 'client' }), /use-orders\.ts:3/);
   assert.match(places(await call('search_code', { kind: 'fetch', url: 'api.example.com' }))[0], /^lib\/server\.ts:1 .*in loadUsers · server/);
   assert.match(await call('search_code', { kind: 'hook', query: 'useEffect', route: '/dashboard' }), /user-card\.tsx:7/);
   assert.match(await call('search_code', { kind: 'component', query: 'Shell', route: '/dashboard' }), /shell\.tsx:1/);
