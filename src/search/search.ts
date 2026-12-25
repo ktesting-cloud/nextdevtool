@@ -201,7 +201,7 @@ function tokenLabel(name: string, detail: string | undefined): string {
   return detail ? `${name} (${detail})` : name;
 }
 
-function factLabel(site: FactSite): string {
+export function factLabel(site: FactSite): string {
   if (site.kind === 'hook') return `hook ${site.name}()`;
   if (site.kind === 'env') return `env ${site.name}`;
   if (site.kind === 'cache') return `cache ${site.name}`;
@@ -392,22 +392,27 @@ export function handlersFor(index: CodeIndex, request: RequestPath | undefined):
   return found;
 }
 
+/** The handler behind a request, as `file:line`, or undefined when none in this app answers it. */
+export function handlerPlace(index: CodeIndex, site: FactSite): string | undefined {
+  if (!site.url) return undefined;
+  const handlers = handlersFor(index, readRequestPath(site.url, index.snapshot.nextConfig?.basePath));
+  if (!handlers.length) return undefined;
+  // SWR reads data, so a request without a method is a GET when the route has one.
+  const reads = !site.method && site.name.startsWith('useSWR') && handlers.some((item) => item.methods.includes('GET'));
+  const method = reads ? 'GET' : site.method;
+  const own = handlers.filter((item) => !method || !item.methods.length || item.methods.some((name) => name === method));
+  const shown = own.length ? own : handlers.slice(0, 1);
+  return `${shown.map((item) => describeEndpointPlace(index, item)).join(', ')}${own.length ? '' : ` has no ${site.method} handler`}`;
+}
+
 function siteAt(hit: Hit): FactSite | undefined {
   return hit.file.facts.find((site) => site.kind === 'fetch' && site.start === hit.start);
 }
 
 function attachHandler(index: CodeIndex, hit: Hit): void {
   const site = siteAt(hit);
-  if (!site?.url) return;
-  const handlers = handlersFor(index, readRequestPath(site.url, index.snapshot.nextConfig?.basePath));
-  if (!handlers.length) return;
-  // SWR reads data, so a request without a method is a GET when the route has one.
-  const reads = !site.method && site.name.startsWith('useSWR') && handlers.some((item) => item.methods.includes('GET'));
-  const method = reads ? 'GET' : site.method;
-  const own = handlers.filter((item) => !method || !item.methods.length || item.methods.some((name) => name === method));
-  const shown = own.length ? own : handlers.slice(0, 1);
-  const missing = own.length ? '' : ` has no ${site.method} handler`;
-  hit.note = `→ ${shown.map((item) => describeEndpointPlace(index, item)).join(', ')}${missing}`;
+  const place = site && handlerPlace(index, site);
+  if (place) hit.note = `→ ${place}`;
 }
 
 export function describeEndpointPlace(index: CodeIndex, endpoint: ApiEndpointInfo): string {

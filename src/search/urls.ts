@@ -12,7 +12,8 @@ export function readRequestPath(url: string, basePath?: string): RequestPath | u
   const absolute = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i.exec(rest);
   if (absolute) {
     rest = rest.slice(absolute[0].length);
-    if (!absolute[1]!.includes('{')) host = absolute[1]!;
+    // A local address in the source is most often the app's own dev server.
+    if (!/\{|^(?:localhost|127\.0\.0\.1)(?::|$)/.test(absolute[1]!)) host = absolute[1]!;
   } else {
     rest = rest.replace(/^\{[^}]*\}(?=\/)/, '');
   }

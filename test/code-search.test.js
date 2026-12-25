@@ -206,6 +206,96 @@ test('bad arguments and unknown routes give a message the agent can act on', asy
   await assert.rejects(call('find_references', {}), /"name" is required/);
 });
 
+test('requests through an API client reach their handlers', async (t) => {
+  const { call, places } = await setup(t, {
+    'lib/config.ts': "export const API_BASE = process.env.NEXT_PUBLIC_API ?? '/api';",
+    'lib/request.ts': [
+      "import { API_BASE } from './config';",
+      'export async function request(path, options = {}) { const url = `${API_BASE}${path}`; return fetch(url, options); }',
+      "export const rest = { get: (path) => request(path), users: { remove: (path) => request(path, { method: 'DELETE' }) } };",
+      'export const getUser = (id) => request(`/users/${id}`);',
+    ].join('\n'),
+    'lib/client.ts': [
+      "class Base { base = ''; async send(method, path) { return fetch(this.base + '/api' + path, { method }); } }",
+      "class Client extends Base { get(path) { return this.send('GET', path); } }",
+      'export const client = new Client();',
+    ].join('\n'),
+    'lib/http.ts': "import axios from 'axios';\nconst http = axios.create({ baseURL: '/api' });\nexport default http;",
+    'lib/hook.ts': [
+      "import { useCallback } from 'react';",
+      'export function useApi() { const send = useCallback(async ({ url, method }) => fetch(url, { method }), []); return { send }; }',
+      'export const make = (base) => (path) => fetch(base + path);',
+    ].join('\n'),
+    'app/clients/page.tsx': [
+      "import { rest as api, getUser, request } from '@/lib/request';",
+      "import { client } from '@/lib/client';",
+      "import http from '@/lib/http';",
+      "import { useApi, make } from '@/lib/hook';",
+      "const other = make('/api');",
+      'export default function ClientsPage({ id }) {',
+      '  const { send: go } = useApi();',
+      "  api.get('/users');",
+      '  api.users.remove(`/users/${id}`);',
+      '  client.get(`/users/${id}`);',
+      '  http.delete(`/users/${id}`);',
+      "  go({ url: '/api/users', method: 'POST' });",
+      "  request('/users', { method: 'POST' });",
+      "  getUser('abc');",
+      "  other('/users');",
+      "  id.get('/users');",
+      '}',
+    ].join('\n'),
+  });
+  const found = await call('search_code', { kind: 'fetch', path: 'app/clients', limit: 50 });
+  // getUser takes an id, other() has no name to follow, and `id` is a parameter: none of them is listed.
+  assert.deepEqual(places(found).map((line) => line.replace(/^\S+:(\d+) {2}request (.*?) · .*$/, '$1 $2')), [
+    '8 api.get() GET /api/users',
+    '9 api.users.remove() DELETE /api/users/{id}',
+    '10 client.get() GET {this.base}/api/users/{id}',
+    '11 http.delete() DELETE /api/users/{id}',
+    '12 go() POST /api/users',
+    '13 request() POST /api/users',
+  ]);
+  const traced = await call('trace_api', { url: '/api/users/[id]' });
+  assert.match(traced, /lib\/request\.ts:4 {2}request request\(\) GET \/api\/users\/\{id\}/);
+  assert.match(traced, /app\/clients\/page\.tsx:10/);
+});
+
+test('a constant in another file completes a URL, and follows its edits', async (t) => {
+  const { root, call } = await setup(t, {
+    'lib/base.ts': "export const BASE = '/api';",
+    'lib/list.ts': "import { BASE } from './base';\nexport const list = () => fetch(`${BASE}/users`);",
+  });
+  assert.match(await call('trace_api', { url: '/api/users' }), /lib\/list\.ts:2/);
+  await write(root, 'lib/base.ts', "export const BASE = '/other/api';");
+  assert.doesNotMatch(await call('trace_api', { url: '/api/users' }), /lib\/list\.ts/);
+});
+
+test('route_context lists what a page uses, apart from its layouts', async (t) => {
+  const { call } = await setup(t, {
+    'lib/many.ts': 'export const used = () => fetch("/api/users");\nexport const unused = () => fetch("/api/never");',
+    'app/actions.ts': "'use server';\nexport async function save() { return process.env.ACTION_KEY; }",
+    'app/report/page.tsx': [
+      "import { Card } from '@/components';",
+      "import { used } from '@/lib/many';",
+      "import { save } from '../actions';",
+      'export default async function ReportPage() { await used(); return <form action={save}>{process.env.REPORT_KEY}<Card user={null} /></form>; }',
+    ].join('\n'),
+  });
+  const page = await call('route_context', { route: '/report' });
+  assert.match(page, /^app\/report\/page\.tsx {2}page \/report · renders /);
+  assert.match(page, /Files around it, outermost first: 1\napp\/layout\.tsx {2}layout/);
+  assert.match(page, /Components, nearest first: 1\ncomponents\/user-card\.tsx:5 {2}UserCard · client/);
+  assert.match(page, /Requests: 3\nlib\/many\.ts:1 {2}fetch GET \/api\/users · in used → app\/api\/users\/route\.ts:1/);
+  assert.match(page, /Server actions: 1\napp\/actions\.ts:2 {2}save/);
+  // The action runs in its own request, and nothing here calls the other function in lib/many.ts.
+  assert.match(page, /Env variables: 1\nREPORT_KEY\n/);
+  assert.doesNotMatch(page, /never|ACTION_KEY|SaveButton/);
+  assert.match(page, /Used only by the files around it\nComponents \(1\): Shell/);
+  assert.match(await call('route_context', { route: '/api/users/[id]' }), /handler GET \/api\/users\/:id[^]*Env variables: 1\nAPI_SECRET/);
+  await assert.rejects(call('route_context', { route: '/nope' }), /No route matches/);
+});
+
 test('request paths match routes in the order Next.js picks them', () => {
   const fit = (route, url) => fitRoute(route, readRequestPath(url).segments);
   assert.ok(fit('/api/users/me', '/api/users/me') > fit('/api/users/:id', '/api/users/me'));

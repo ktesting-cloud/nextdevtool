@@ -79,6 +79,32 @@ export interface FactSite {
   method?: string;
   /** Request path with `{expression}` for each part built at runtime. */
   url?: string;
+  /** The URL comes from a parameter, so the calls to this function are the real requests. */
+  forwards?: true;
+}
+
+/** A name reached from the top level of a file: `api` and `users.get` for `api.users.get`. */
+export interface NameRef {
+  root: string;
+  path: string;
+}
+
+export interface CallArgument {
+  /** String or template, with `{expression}` for each part built at runtime. */
+  text?: string;
+  /** Strings in an object argument that can hold a URL or a method. */
+  keys?: Record<string, string>;
+  /** The parameter of an enclosing function that the text is built from. */
+  param?: { owner: string; param: string; index: number; key?: string };
+}
+
+/** A call that receives a string, which can be a request through the project's own client. */
+export interface CallSite {
+  start: number;
+  name: string;
+  callee?: NameRef;
+  args: CallArgument[];
+  scope?: CodeScope;
 }
 
 export interface FileIndex {
@@ -91,6 +117,17 @@ export interface FileIndex {
   /** Exported name to the local name behind it. */
   exports: Map<string, string>;
   facts: FactSite[];
+  calls: CallSite[];
+  /** Every function with a name, as `Container.name` inside a class, object or function. */
+  functions: Set<string>;
+  /** Names made by calling something, as in `const api = new Client()`. */
+  instances: Map<string, NameRef>;
+  /** Base URL of each `axios.create()` and `ky.create()` client. */
+  clients: Map<string, string>;
+  /** Top-level string constants. */
+  strings: Map<string, string>;
+  /** Class name to the class it extends. */
+  parents: Map<string, string>;
 }
 
 /** Local name of a default export that has no name of its own. */
@@ -105,6 +142,8 @@ interface AstNode {
 
 interface Bindings {
   names: Set<string>;
+  /** What a local name stands for, filled in as declarations are visited. */
+  values?: Map<string, { ref?: NameRef; init?: AstNode; inner?: true; param?: NonNullable<CallArgument['param']> }>;
   parent?: Bindings;
 }
 
@@ -113,6 +152,10 @@ interface Position {
   bindings: Bindings;
   /** Inside a type annotation, an interface or a type alias. */
   inType: boolean;
+  /** Dotted name of the class, object or function around this place. */
+  container?: string;
+  /** What `this` is, inside a class or an object. */
+  self?: string;
 }
 
 const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
@@ -318,6 +361,12 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     reExports: [],
     exports: new Map(),
     facts: [],
+    calls: [],
+    functions: new Set(),
+    instances: new Map(),
+    clients: new Map(),
+    strings: new Map(),
+    parents: new Map(),
   };
   const { tokens, definitions } = index;
 
@@ -449,6 +498,111 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     for (const node of nodes) walk(node, at);
   };
 
+  const valueOf = (name: string, from: Bindings) => {
+    for (let current: Bindings | undefined = from; current && current !== moduleBindings; current = current.parent) {
+      if (current.names.has(name)) return current.values?.get(name) ?? {};
+    }
+    return undefined;
+  };
+
+  const inContainer = (container: string | undefined, name: string) => container ? `${container}.${name}` : name;
+
+  /** Name a callee from the top level of the file. Undefined for a parameter or a computed member. */
+  const nameRef = (node: AstNode | undefined, at: Position): NameRef | undefined => {
+    const target = unwrap(node);
+    if (target?.type === 'ThisExpression') return at.self ? splitRef(at.self) : undefined;
+    const own = identifier(target);
+    if (own && target?.type === 'Identifier') {
+      const value = valueOf(own, at.bindings);
+      return value ? value.ref : { root: own, path: '' };
+    }
+    if (target?.type !== 'MemberExpression' || target.computed === true) return undefined;
+    const property = identifier(child(target, 'property'));
+    const object = property ? nameRef(child(target, 'object'), at) : undefined;
+    return object && { root: object.root, path: inContainer(object.path, property!) };
+  };
+
+  /** `new Client()` and `useApi()` stand for what they are called on. */
+  const instanceRef = (value: AstNode | undefined, at: Position): NameRef | undefined => {
+    let node = unwrap(value);
+    if (node?.type === 'AwaitExpression') node = unwrap(child(node, 'argument'));
+    return node?.type === 'CallExpression' || node?.type === 'NewExpression' ? nameRef(child(node, 'callee'), at) : undefined;
+  };
+
+  /** Read a string argument. A local constant is followed to the value it was given. */
+  const readArgument = (value: AstNode | undefined, at: Position, depth = 0): CallArgument => {
+    const node = unwrap(value);
+    if (!node || depth > 4) return {};
+    const name = node.type === 'Identifier' ? identifier(node) : undefined;
+    if (name) {
+      const known = valueOf(name, at.bindings);
+      if (known?.param) return { text: `{${name}}`, param: known.param };
+      if (known?.init) return readArgument(known.init, at, depth + 1);
+      return known ? {} : { text: `{${name}}` };
+    }
+    if (node.type === 'NewExpression' && identifier(child(node, 'callee')) === 'URL') return readArgument(children(node, 'arguments')[0], at, depth + 1);
+    if (node.type === 'ConditionalExpression') {
+      const first = readArgument(child(node, 'consequent'), at, depth + 1);
+      return first.text !== undefined ? first : readArgument(child(node, 'alternate'), at, depth + 1);
+    }
+    const text = template(node, source);
+    if (text === undefined) return {};
+    const parts = [...text.matchAll(/\{([\w$]+)\}/g)];
+    // In `(base) => (path) => fetch(base + path)` the path goes to a function with no name to follow.
+    if (parts.some(([, part]) => valueOf(part!, at.bindings)?.inner)) return { text };
+    for (const [, part] of parts) {
+      const param = valueOf(part!, at.bindings)?.param;
+      // The path comes first. A later parameter is an id or a query.
+      if (param && /^(?:[^{]|\{[^}]*(?:url|base|host|origin|api)[^}]*\})*$/i.test(text.slice(0, text.indexOf(`{${part}}`)))) return { text, param };
+      if (param) break;
+    }
+    return { text };
+  };
+
+  const noteCallSite = (node: AstNode, at: Position) => {
+    const callee = child(node, 'callee');
+    const name = dottedName(callee);
+    if (!name) return;
+    const args = children(node, 'arguments').slice(0, 4).map((item): CallArgument => {
+      const object = unwrap(item);
+      if (object?.type !== 'ObjectExpression') return readArgument(item, at);
+      const keys: Record<string, string> = {};
+      let param: CallArgument['param'];
+      for (const property of children(object, 'properties')) {
+        const key = identifier(child(property, 'key'));
+        if (!key || !/^(?:url|path|endpoint|route|uri|href|pathname|method)$/.test(key)) continue;
+        const read = readArgument(child(property, 'value'), at);
+        if (read.text !== undefined) keys[key] = read.text;
+        if (key !== 'method') param ??= read.param;
+      }
+      return { ...(Object.keys(keys).length ? { keys } : {}), ...(param ? { param } : {}) };
+    });
+    if (!args.some((item) => item.text !== undefined || item.keys)) return;
+    const ref = nameRef(callee, at);
+    index.calls.push({ start: node.start, name, args, ...(ref ? { callee: ref } : {}), ...(at.scope ? { scope: at.scope } : {}) });
+  };
+
+  /** Remember what a declared name stands for, so a call through it can be followed. */
+  const noteValue = (name: string, init: AstNode | undefined, at: Position, top: boolean) => {
+    const full = top ? name : inContainer(at.container, name);
+    const value = unwrap(init);
+    const made = dottedName(child(value, 'callee'));
+    const library = made && /^([\w$]+)\.(?:create|extend)$/.exec(made)?.[1];
+    if (library && index.imports.some((item) => item.local === library && /^(?:axios|ky)$/.test(item.specifier))) {
+      const settings = unwrap(children(value, 'arguments')[0]);
+      const base = children(settings, 'properties').find((item) => /^(?:baseURL|prefixUrl|prefix)$/.test(identifier(child(item, 'key')) ?? ''));
+      const url = unwrap(child(base, 'value'));
+      index.clients.set(full, findUrl(url, source) ?? (url && identifier(url) ? `{${identifier(url)}}` : base ? '{base}' : ''));
+    } else {
+      const ref = returnsFunction(value) ? undefined : instanceRef(init, at);
+      if (ref) index.instances.set(full, ref);
+    }
+    if (top) {
+      const text = findUrl(value, source);
+      if (text !== undefined) index.strings.set(name, text);
+    }
+  };
+
   /** Visit a function: `name` is the binding that holds it, when it has no name itself. */
   const walkFunction = (node: AstNode, at: Position, name?: string) => {
     const id = child(node, 'id');
@@ -459,7 +613,34 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     const params = children(node, 'params');
     const names = new Set(params.flatMap((param) => patternNames(param, [])).map((item) => item.name as string));
     if (node.type === 'FunctionExpression' && identifier(id)) names.add(identifier(id)!);
-    const inside: Position = { inType: at.inType, bindings: { names, parent: at.bindings }, ...(scope ? { scope } : {}) };
+    // A call such as useCallback() has already opened the scope that names this function.
+    let opened = at.scope;
+    while (opened?.kind === 'call') opened = opened.parent;
+    const known = own ?? (opened?.start === node.start ? opened.name : undefined);
+    const owner = known ? inContainer(at.container, known) : undefined;
+    const values: NonNullable<Bindings['values']> = new Map();
+    if (!owner) for (const name of names) values.set(name, { inner: true });
+    else {
+      index.functions.add(owner);
+      params.forEach((param, position) => {
+        const pattern = param.type === 'AssignmentPattern' ? child(param, 'left') : param;
+        const simple = identifier(pattern);
+        if (simple) values.set(simple, { param: { owner, param: simple, index: position } });
+        if (pattern?.type !== 'ObjectPattern') return;
+        for (const item of children(pattern, 'properties')) {
+          const key = identifier(child(item, 'key'));
+          const [target] = patternNames(child(item, 'value'), []);
+          if (key && target) values.set(target.name as string, { param: { owner, param: target.name as string, index: position, key } });
+        }
+      });
+    }
+    const inside: Position = {
+      inType: at.inType,
+      bindings: { names, values, parent: at.bindings },
+      ...(scope ? { scope } : {}),
+      ...(owner ?? at.container ? { container: owner ?? at.container! } : {}),
+      ...(at.self ? { self: at.self } : {}),
+    };
     for (const key of ['typeParameters', 'returnType']) walk(child(node, key), { ...inside, inType: true });
     walkList(params, inside);
     walk(child(node, 'body'), inside);
@@ -625,7 +806,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         }
         const literal = stringValue(unwrap(value));
         if (!pattern && name && literal !== undefined && TEXT_PROPERTY.test(name) && /\s|^[A-Z]/.test(literal)) text('text', unwrap(value)!, literal, at, name);
-        else walk(value, at, node);
+        else walk(value, !pattern && name && unwrap(value)?.type === 'ObjectExpression' && at.container ? { ...at, container: `${at.container}.${name}`, self: `${at.container}.${name}` } : at, node);
         return;
       }
       case 'MethodDefinition':
@@ -638,13 +819,22 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         if (node.computed === true) walk(key, at);
         else if (key && name) define(fn ? 'method' : 'variable', key, node, at, { member: true });
         walk(child(node, 'typeAnnotation'), { ...at, inType: true });
+        if (name && !fn) noteValue(name, value, at, false);
         if (fn && fn === unwrap(value)) walkFunction(fn, at, name);
         else walk(value, at);
+        return;
+      }
+      case 'AssignmentExpression': {
+        const left = child(node, 'left');
+        const name = child(left, 'object')?.type === 'ThisExpression' ? identifier(child(left, 'property')) : undefined;
+        if (name && at.self) noteValue(name, child(node, 'right'), { ...at, container: at.self }, false);
+        walkChildren(node, at);
         return;
       }
       case 'CallExpression':
       case 'NewExpression': {
         const callee = child(node, 'callee');
+        if (node.type === 'CallExpression') noteCallSite(node, at);
         walk(callee, at, node);
         walk(child(node, 'typeArguments'), { ...at, inType: true });
         const args = children(node, 'arguments');
@@ -772,12 +962,36 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
         }
         walk(child(id, 'typeAnnotation'), { ...at, inType: true });
         if (id && !name) walkPattern(id, at);
+        const top = at.bindings === moduleBindings;
+        const called = returnsFunction(init) ? undefined : instanceRef(init, at);
+        if (name && top) noteValue(name, init, at, true);
+        else if (!top) {
+          at.bindings.values ??= new Map();
+          if (name) {
+            const ref = fn && (!wrapped || returnsFunction(init)) ? splitRef(inContainer(at.container, name)) : called;
+            at.bindings.values.set(name, { ...(ref ? { ref } : {}), ...(init && node.kind === 'const' ? { init } : {}) });
+            if (called) noteValue(name, init, at, false);
+          }
+        }
+        if (called && id?.type === 'ObjectPattern') {
+          for (const item of children(id, 'properties')) {
+            const key = identifier(child(item, 'key'));
+            const [target] = patternNames(child(item, 'value'), []);
+            if (!key || !target) continue;
+            const ref = { root: called.root, path: inContainer(called.path, key) };
+            if (top) index.instances.set(target.name as string, ref);
+            else at.bindings.values!.set(target.name as string, { ref });
+          }
+        }
         // The wrapper sits at the declarator's start, so facts there keep the outer scope.
         const sites = factsAt.get(item.start);
         if (sites) for (const site of sites) if (at.scope) site.scope ??= at.scope;
         if (fn && name && !wrapped) walkFunction(fn, at, name);
         else if (fn && name && returnsFunction(init)) walkNamedCall(init, fn, name, at);
-        else walk(init, at);
+        else if (name && unwrap(init)?.type === 'ObjectExpression') {
+          const container = inContainer(at.container, name);
+          walk(init, { ...at, container, self: container });
+        } else walk(init, at);
       }
       return;
     }
@@ -785,6 +999,7 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     const name = identifier(id);
     if (node.type === 'FunctionDeclaration') {
       if (id && name) define(functionKind(name, node), id, whole, at);
+      if (name && at.bindings !== moduleBindings) (at.bindings.values ??= new Map()).set(name, { ref: splitRef(inContainer(at.container, name)) });
       const sites = factsAt.get(node.start);
       if (sites) for (const site of sites) if (at.scope) site.scope ??= at.scope;
       walkFunction(node, at);
@@ -792,7 +1007,9 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
       if (id && name) define(facts.components.names.includes(name) ? 'component' : 'class', id, whole, at);
       const scope: CodeScope | undefined = name
         ? { kind: 'function', name, start: node.start, end: node.end, ...(at.scope ? { parent: at.scope } : {}) } : at.scope;
-      const inside: Position = { ...at, ...(scope ? { scope } : {}) };
+      const inside: Position = { ...at, ...(scope ? { scope } : {}), ...(name ? { container: name, self: name } : {}) };
+      const parent = identifier(unwrap(child(node, 'superClass')));
+      if (name && parent) index.parents.set(name, parent);
       for (const key of ['superClass', 'body']) walk(child(node, key), inside);
       for (const key of ['typeParameters', 'superTypeArguments']) walk(child(node, key), { ...inside, inType: true });
       walkList([...children(node, 'implements')], { ...inside, inType: true });
@@ -847,7 +1064,11 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     define(fn ? functionKind(own, fn) : 'variable', whole, whole, at, { name: own, unnamed: true });
     if (fn && fn === direct) walkFunction(fn, at, own);
     else if (fn) walkNamedCall(node, fn, own, at);
-    else walk(node, at);
+    else if (direct?.type === 'ObjectExpression') walk(node, { ...at, container: UNNAMED_DEFAULT, self: UNNAMED_DEFAULT });
+    else {
+      noteValue(UNNAMED_DEFAULT, node, at, true);
+      walk(node, at);
+    }
   };
 
   walkList(children(program, 'body'), { bindings: moduleBindings, inType: false });
@@ -869,6 +1090,12 @@ function wrappedLocal(node: AstNode | undefined, topLevel: ReadonlySet<string>):
     if (name && /^[A-Z]/.test(name) && topLevel.has(name)) return name;
   }
   return undefined;
+}
+
+/** `Client.users.get` as a top-level name and the path under it. */
+function splitRef(name: string): NameRef {
+  const at = name.indexOf('.');
+  return at === -1 ? { root: name, path: '' } : { root: name.slice(0, at), path: name.slice(at + 1) };
 }
 
 /** Wrappers whose result is called like the function they receive. */

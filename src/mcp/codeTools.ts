@@ -2,8 +2,9 @@ import path from 'node:path';
 import { discoverWorkspace, selectWorkspaceApp } from '../analyzer/workspace.js';
 import { CodeIndex, type IndexedFile, type Reference } from '../search/codeIndex.js';
 import type { CodeScope, Token } from '../search/fileIndex.js';
+import { describeRoute, type RouteUse } from '../search/routeContext.js';
 import {
-  describeEndpointPlace, endpointLabel, findDefinitions, functionName, KINDS, lineStart, packageReferences, referencesTo,
+  describeEndpointPlace, endpointLabel, factLabel, findDefinitions, functionName, handlerPlace, KINDS, lineStart, packageReferences, referencesTo,
   SearchError, searchCode, traceApi, type Hit, type SearchOptions, type SymbolPlace,
 } from '../search/search.js';
 import { Translations } from '../search/translations.js';
@@ -12,6 +13,8 @@ import type { McpTool } from './stdio.js';
 const MAX_LIMIT = 100;
 const MAX_LINE = 160;
 const MAX_SOURCE_LINES = 200;
+/** Rows per section of a route's context. */
+const MAX_CONTEXT_ROWS = 25;
 
 const limit = { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: 'How many results to return. Default 20.' };
 const offset = { type: 'integer', minimum: 0, description: 'Results to skip, to read the next page.' };
@@ -67,7 +70,7 @@ export const TOOLS: readonly McpTool[] = [
   {
     name: 'trace_api',
     title: 'Trace an API path',
-    description: 'Show the handlers behind an API path and every place in the app that calls it, including URLs built with a template such as `/api/users/${id}`.',
+    description: 'Show the handlers behind an API path and every place in the app that calls it, including URLs built with a template such as `/api/users/${id}` and calls through the project\'s own API client.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -76,6 +79,19 @@ export const TOOLS: readonly McpTool[] = [
         offset,
       },
       required: ['url'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'route_context',
+    title: 'Describe a route',
+    description: 'Get what one page or API route is made of in a single short answer: its files and layouts, how it renders, the components it shows, its requests with the handlers behind them, server actions, cached functions and env variables. Use it first when asked to change a page.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        route: { type: 'string', description: 'A path such as /dashboard, /users/[id] or /api/users.' },
+      },
+      required: ['route'],
       additionalProperties: false,
     },
   },
@@ -119,6 +135,7 @@ export class CodeTools {
     if (name === 'search_code') return search(index, translations, args as SearchOptions);
     if (name === 'find_references') return references(index, args as unknown as ReferenceArguments);
     if (name === 'trace_api') return trace(index, args as unknown as TraceArguments);
+    if (name === 'route_context') return routeContext(index, args as unknown as { route: string });
     return readSymbol(index, args as SymbolArguments);
   }
 
@@ -254,6 +271,58 @@ function trace(index: CodeIndex, args: TraceArguments): string {
       return `${printHit(index, hit)}${extra}`;
     }),
   ].join('\n');
+}
+
+/** One line with a count and the first few names. */
+function listNames(what: string, names: string[]): string[] {
+  const unique = [...new Set(names)];
+  if (!unique.length) return [];
+  return [`${what} (${unique.length}): ${unique.slice(0, 8).join(', ')}${unique.length > 8 ? ', …' : ''}`];
+}
+
+function routeContext(index: CodeIndex, { route }: { route: string }): string {
+  const { main, around, own, shared } = describeRoute(index, route);
+  const shownPath = (file: string) => index.byAppPath(file)?.path ?? file;
+  const lines = main.map((item) => {
+    const data = item.dataFetching;
+    const isPage = item.kind === 'page';
+    const endpoints = isPage ? [] : index.snapshot.apiEndpoints.filter((endpoint) => endpoint.file === item.file && endpoint.path);
+    const parts = [
+      `${isPage ? 'page' : 'handler'} ${endpoints.length ? `${[...new Set(endpoints.flatMap((endpoint) => endpoint.methods))].join(', ') || 'any method'} ` : ''}${item.path}`,
+      ...(data?.renderMode ? [`renders ${data.renderMode}${data.revalidate ? `, revalidate ${data.revalidate}` : ''}`] : []),
+    ];
+    return `${shownPath(item.file)}  ${parts.join(' · ')}${data?.reason ? `\n    ${data.reason}` : ''}`;
+  });
+  const section = (title: string, rows: string[], more: string) => {
+    if (!rows.length) return;
+    lines.push('', `${title}: ${rows.length}`, ...rows.slice(0, MAX_CONTEXT_ROWS));
+    if (rows.length > MAX_CONTEXT_ROWS) lines.push(`${rows.length - MAX_CONTEXT_ROWS} more. ${more}`);
+  };
+  const filter = main[0]!.path;
+  section('Files around it, outermost first', around.map((item) => `${shownPath(item.file)}  ${item.kind}`), '');
+  const requestsIn = (use: RouteUse) => use.facts.filter(({ site }) => site.kind === 'fetch' && !site.forwards);
+  const envIn = (use: RouteUse) => [...new Set(use.facts.filter(({ site }) => site.kind === 'env').map(({ site }) => site.name))].sort();
+
+  section('Components, nearest first', own.components.map(({ file, definition }) => `${placeOf(file, definition.start)}  ${definition.name} · ${file.side}`),
+    `Use search_code with kind "component" and route "${filter}".`);
+  section('Requests', requestsIn(own).map(({ file, site }) => {
+    const inside = enclosing(site.scope);
+    const handler = handlerPlace(index, site);
+    return `${placeOf(file, site.start)}  ${factLabel(site).replace(/^request /, '')}${inside ? ` · in ${inside}` : ''}${handler ? ` → ${handler}` : ''}`;
+  }), `Use search_code with kind "fetch" and route "${filter}".`);
+  section('Server actions', own.actions.map((item) => `${describeEndpointPlace(index, item)}  ${item.action}`), 'Use search_code with kind "handler".');
+  section('Cached functions', own.facts.filter(({ site }) => site.kind === 'cache').map(({ file, site }) => `${placeOf(file, site.start)}  ${site.name}`), 'Use search_code with kind "cache".');
+  const env = envIn(own);
+  if (env.length) lines.push('', `Env variables: ${env.length}`, env.join(', '));
+
+  const extra = [
+    ...listNames('Components', shared.components.map(({ definition }) => definition.name)),
+    ...listNames('Requests', requestsIn(shared).map(({ site }) => site.url ?? site.name)),
+    ...listNames('Server actions', shared.actions.map((item) => item.action!)),
+    ...listNames('Env variables', envIn(shared).filter((name) => !env.includes(name))),
+  ];
+  if (extra.length) lines.push('', 'Used only by the files around it', ...extra);
+  return lines.join('\n');
 }
 
 function readSymbol(index: CodeIndex, args: SymbolArguments): string {
