@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,9 @@ import { takeBaseline, type Baseline } from './editCheck.js';
 /** What the scan reads: source, and the config that decides how imports resolve and routes render. */
 const NEEDED = /\.(?:[cm]?[jt]sx?|json)$|(?:^|\/)pnpm-workspace\.yaml$/;
 
+/** The folders of a scanned project, as `CodeIndex` has them. */
+export interface ScannedProject { projectRoot: string; workspaceRoot: string; displayRoot: string }
+
 export class GitError extends Error {}
 
 /** The commit a name such as `HEAD` or `main` stands for. */
@@ -18,10 +22,12 @@ export async function findCommit(directory: string, ref: string): Promise<string
 }
 
 /** Scan the project as it is in a commit. The files go to a temporary folder, and the project's own files and git index stay as they are. */
-export async function scanCommit(index: CodeIndex, commit: string): Promise<Baseline> {
-  const { projectRoot, workspaceRoot } = index;
+export async function scanCommit(project: ScannedProject, commit: string): Promise<Baseline> {
+  const { projectRoot, workspaceRoot, displayRoot } = project;
   const prefix = (await git(workspaceRoot, ['rev-parse', '--show-prefix'])).trim();
   const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nextdevtool-git-')));
+  const clean = () => rmSync(temporary, { recursive: true, force: true });
+  process.once('exit', clean);
   try {
     const tree = path.join(temporary, 'files');
     const env = { ...process.env, GIT_INDEX_FILE: path.join(temporary, 'index') };
@@ -34,10 +40,11 @@ export async function scanCommit(index: CodeIndex, commit: string): Promise<Base
     const root = path.join(tree, prefix);
     const workspace = await discoverWorkspace(root);
     const selected = selectWorkspaceApp(workspace, root, path.relative(workspaceRoot, projectRoot) || '.');
-    const old = new CodeIndex(selected.directory, workspace, index.displayRoot, projectRoot);
+    const old = new CodeIndex(selected.directory, workspace, displayRoot, projectRoot);
     await old.refresh();
     return takeBaseline(old);
   } finally {
+    process.off('exit', clean);
     await fs.rm(temporary, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
 }
