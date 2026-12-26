@@ -93,7 +93,7 @@ The dashboard and JSON commands inspect source by default. For a trusted project
 
 ### Give a coding agent smart search (MCP)
 
-`nextdevtool mcp` runs an MCP server on stdio. It parses the project, so a search tells a definition from a use, an import, a type, screen text or a comment, and returns the file and line instead of whole files. It needs no dev server and works next to the MCP server built into Next.js, which covers the running app.
+`nextdevtool mcp` runs an MCP server on stdio. It parses the project, so a search tells a definition from a use, an import, a type, screen text or a comment, and returns the file and line instead of whole files. It needs no dev server. When `next dev` runs with Next.js 16 or later, the `dev_server` tool also reads its compile problems, page errors and log through the MCP endpoint built into Next.js.
 
 For Claude Code, run this in the project folder:
 
@@ -138,9 +138,11 @@ In a monorepo with several Next.js apps, start it at the root. The agent gets th
 | `search_code` | Finds names, screen text, hooks, requests, handlers, env reads or any line. Filters combine. | `{ "kind": "fetch", "url": "/api/users", "in": "client" }` |
 | `find_references` | Lists every use of a component, function, hook or type, also under another import name | `{ "name": "UserCard" }` |
 | `trace_api` | Shows the handlers at an API path and the code that calls it | `{ "url": "/api/users/[id]" }` |
+| `list_routes` | Lists every page with how it renders and every API route with its methods, each with its file | `{ "under": "/settings" }` |
 | `route_context` | Describes one page or API route: files, components, requests with their handlers, server actions and env variables | `{ "route": "/dashboard" }` |
-| `change_impact` | Before an edit, lists the pages, layouts, API routes, components and tests that depend on a name or file | `{ "name": "UserCard" }` |
+| `change_impact` | Before an edit, lists the pages, layouts, API routes, components and tests that depend on a name or file. With neither, it covers everything changed since the last git commit | `{ "against": "main" }` |
 | `check_edit` | After an edit, warns about lost pages and API routes, pages that became dynamic, env variables that can reach the browser, requests without a handler and syntax errors | `{}` |
+| `dev_server` | Asks the running dev server for compile problems, errors in open pages and the last log lines | `{ "logs": 50 }` |
 | `read_symbol` | Returns one function or component instead of the whole file | `{ "name": "UserCard" }` |
 
 `search_code` filters by `kind`, `in` (client or server), `route`, `url`, `inside` and `path`. `inside` takes the name of a function, call or element, so `{ "kind": "fetch", "inside": "useEffect" }` finds requests made in an effect. Shortened names work too: `usr card` finds `UserCard`. For text that comes from a JSON translation file, the result is the `t()` call that shows it.
@@ -148,6 +150,10 @@ In a monorepo with several Next.js apps, start it at the root. The agent gets th
 Requests made through your own API client are linked to their handlers too. A function counts as a client when it puts one of its parameters in a request URL, so `request('/users')`, `api.get('/users')`, an `axios.create()` instance and a hook that returns such a function all work, also across files.
 
 `check_edit` compares the source with the last git commit, so uncommitted work from before the session counts too. Pass `{ "against": "main" }` for another commit or branch. To see only what the agent changes, set a checkpoint first with `{ "checkpoint": true }`. A checkpoint is kept in memory until the server stops. Every answer says what it was compared with. It reports an env variable when browser code reads it, or when a server component writes `process.env.NAME` straight into an element. A value that first goes through a variable or a helper such as `env.NAME` is not followed, so keep running your type check, tests and build.
+
+For the current git changes, `change_impact` compares each function, component, type and variable with the last commit and follows only those that differ. Changes to comments around them are left out. Removed code, stylesheets and other files that are not source are named in the answer but not followed.
+
+`dev_server` finds the dev server of your project by itself on ports 3000 to 3010, or on the port that Next.js notes in its build folder, and ignores servers of other projects. For another port, start the server with `nextdevtool mcp --target http://localhost:4000`; only addresses on your own computer are accepted. Errors in pages are known only while a page is open in a browser, and compile problems only with Turbopack.
 
 Long lists can be paged with `limit` and `offset`; `change_impact` also takes `list`, such as `{ "name": "Button", "list": "pages", "offset": 25 }`. An answer stops at 30,000 characters. Values that look like credentials written in the source, such as `process.env.KEY ?? "sk-..."`, are shown as `[masked]`. This catches common formats, not every secret.
 

@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -39,7 +40,7 @@ async function start(t, files, ...args) {
     waiting.set(next, resolve);
     raw(JSON.stringify({ jsonrpc: '2.0', id: next, method, ...(params ? { params } : {}) }));
   });
-  return { child, exited, raw, request, received };
+  return { root, child, exited, raw, request, received };
 }
 
 const APP = {
@@ -55,7 +56,7 @@ test('mcp serves clients that open with initialize, and exits when stdin closes'
   raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
   assert.deepEqual((await request('ping')).result, {});
   const { tools } = (await request('tools/list')).result;
-  assert.deepEqual(tools.map((tool) => tool.name), ['search_code', 'find_references', 'trace_api', 'route_context', 'change_impact', 'check_edit', 'read_symbol']);
+  assert.deepEqual(tools.map((tool) => tool.name), ['search_code', 'find_references', 'trace_api', 'list_routes', 'route_context', 'change_impact', 'check_edit', 'dev_server', 'read_symbol']);
   const found = await request('tools/call', { name: 'search_code', arguments: { query: 'welcome' } });
   assert.equal(found.result.isError, false);
   assert.match(found.result.content[0].text, /app\/page\.tsx:1 {2}text/);
@@ -119,4 +120,52 @@ test('mcp at the root of a workspace lists the apps, and each call can pick one'
   assert.match((await call({ app: 'apps/web' })).content[0].text, /\n\napps\/web\/app\/page\.tsx:1/);
   assert.match((await call({ app: '@shop/admin' })).content[0].text, /\n\napps\/admin\/app\/page\.tsx:1/);
   assert.match((await call({ app: 'nope' })).content[0].text, /No single Next\.js app matches "nope"[^]*apps\/web/);
+});
+
+test('dev_server reads the dev server of this project and no other', async (t) => {
+  const { root, request } = await start(t, { ...APP, '.next/dev/logs/next-development.log': [
+    JSON.stringify({ timestamp: '00:00:01', source: 'Browser', level: 'ERROR', message: 'Uncaught Error: Boom\n    at Home (app/page.tsx:1:1)\n> 1 | code' }),
+    JSON.stringify({ timestamp: '00:00:01', source: 'Server', level: 'ERROR', message: '[browser] "Uncaught Error: Boom"' }),
+    JSON.stringify({ timestamp: '00:00:02', source: 'Server', level: 'LOG', message: 'compiled' }),
+  ].join('\n') });
+  const report = async (args = {}) => (await request('tools/call', { name: 'dev_server', arguments: args })).result.content[0].text;
+  assert.match(await report(), /^No running Next\.js dev server of this app was found/);
+
+  let projectPath = root;
+  const answers = {
+    get_project_metadata: () => ({ projectPath }),
+    get_compilation_issues: () => ({ issues: [{ severity: 'error', title: "**Module not found**: './x'", filePath: '[project]/app/page.tsx', source: { filePath: '[project]/app/page.tsx', range: { start: { line: 1, column: 1 } } } }] }),
+    get_errors: () => ({ configErrors: [], sessionErrors: [{ url: '/', buildError: null, runtimeErrors: [{ errorName: 'Error', message: 'Boom', stack: [{ file: 'node_modules/react/index.js', methodName: 'run', line: 9 }, { file: 'app/page.tsx', methodName: 'Home', line: 1 }] }] }] }),
+    get_logs: () => ({ logFilePath: path.join(root, '.next/dev/logs/next-development.log') }),
+  };
+  const server = createServer(async (incoming, response) => {
+    if (incoming.method !== 'POST') return response.writeHead(405).end();
+    let body = '';
+    for await (const chunk of incoming) body += chunk;
+    const { id, params } = JSON.parse(body);
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(answers[params.name]()) }] } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  await writeFile(path.join(root, '.next/dev/lock'), JSON.stringify({ port: server.address().port }));
+
+  const text = await report();
+  assert.match(text, /Compile problems in all routes: 1\napp\/page\.tsx:1 {2}error Module not found: '\.\/x'/);
+  assert.match(text, /Errors in open pages: 1\n\/ {2}Error: Boom\n {4}at Home app\/page\.tsx:1/);
+  assert.match(text, /last 2 of 2 recent, oldest first\n00:00:01 Browser ERROR {2}Uncaught Error: Boom\n {4}at Home \(app\/page\.tsx:1:1\)\n00:00:02 Server LOG {2}compiled$/);
+  assert.match(await report({ query: 'compiled', logs: 5 }), /Log lines with "compiled", last 1 of 1 recent/);
+
+  projectPath = path.dirname(root);
+  assert.match(await report(), /runs another project/);
+});
+
+test('mcp refuses a dev server address on another computer', async (t) => {
+  const { child, exited } = await start(t, APP, '--target', 'http://example.com');
+  let errors = '';
+  child.stderr.on('data', (chunk) => { errors += chunk; });
+  const [code] = await exited;
+  assert.notEqual(code, 0);
+  assert.match(errors, /example\.com is not on this computer/);
 });

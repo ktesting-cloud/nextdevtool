@@ -42,6 +42,15 @@ export async function scanCommit(index: CodeIndex, commit: string): Promise<Base
   }
 }
 
+/** Files that differ from a commit, untracked ones included, as absolute paths. */
+export async function changedFiles(directory: string, commit: string): Promise<string[]> {
+  const [tracked, untracked] = await Promise.all([
+    git(directory, ['diff', '--name-only', '--no-renames', '--relative', '-z', commit, '--']),
+    git(directory, ['ls-files', '--others', '--exclude-standard', '-z']),
+  ]);
+  return `${tracked}${untracked}`.split('\0').filter(Boolean).map((name) => path.resolve(directory, name));
+}
+
 /** Those of the files that git ignores, such as generated code. */
 export async function ignoredFiles(directory: string, files: readonly string[]): Promise<Set<string>> {
   if (!files.length) return new Set();
