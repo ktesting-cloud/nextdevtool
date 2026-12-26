@@ -83,3 +83,15 @@ export function sameRoute(a: readonly string[], b: readonly string[]): boolean {
   const shape = (segment: string) => isDynamic(segment) ? segment[0] === '*' ? '*' : ':' : segment;
   return a.length === b.length && a.every((segment, index) => shape(segment) === shape(b[index]!));
 }
+
+/** Can a request go to the wanted path? A part filled in at runtime can be anything, and the last one can hold several parts. */
+export function canReach(wanted: readonly string[], segments: readonly string[]): boolean {
+  for (const [index, part] of wanted.entries()) {
+    if (part.startsWith('*')) return true;
+    const segment = segments[index];
+    if (segment === undefined) return false;
+    if (isDynamic(segment) && index === segments.length - 1) return true;
+    if (!isDynamic(part) && !isDynamic(segment) && !fitsLiteral(segment, part, index === segments.length - 1)) return false;
+  }
+  return segments.length === wanted.length;
+}

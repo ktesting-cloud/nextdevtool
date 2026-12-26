@@ -436,11 +436,61 @@ test('credentials written in the source are masked, and ordinary code is not', a
   assert.match(await call('read_symbol', { name: 'client' }), /process\.env\.AI_KEY \?\? "sk-proj-\[masked\]"/);
 
   assert.equal(maskSecrets("process.env.DB_PASSWORD || 'hunter2hunter2'"), "process.env.DB_PASSWORD || '[masked]'");
+  assert.equal(maskSecrets('process.env.TOKEN_SECRET || "default-secret-change-me"'), 'process.env.TOKEN_SECRET || "[masked]"');
+  assert.equal(maskSecrets('process.env.TOKEN_URL || "https://example.com/token"'), 'process.env.TOKEN_URL || "https://example.com/token"');
   assert.equal(maskSecrets('postgres://app:s3cretpw@db/main'), 'postgres://app:[masked]@db/main');
   assert.equal(maskSecrets(`a\n-----BEGIN PRIVATE KEY-----\n${'Q'.repeat(64)}\n-----END PRIVATE KEY-----`), 'a\n-----BEGIN PRIVATE KEY-----\n[masked]\n-----END PRIVATE KEY-----');
   for (const plain of ["tokenUrl: 'https://auth.example.com/oauth2/token'", "token: 'refresh_token_grant'", "apiKey = `${prefix}_v1_key_2`", "passwordPath: '/reset/v2/password'", 'const token = tokens[index1].value;', 'sk-loading-container']) {
     assert.equal(maskSecrets(plain), plain);
   }
+});
+
+test('a mistyped route that only fits a parameter comes with a warning', async (t) => {
+  const { call } = await setup(t, { 'app/[user]/page.tsx': "import { useState } from 'react';\nexport default function UserPage() { useState(); return <p>User</p>; }" });
+  const typo = /^! No route is written as \/dashbord\. It only matches \/:user through a parameter\. Did you mean \/dashboard\?$/m;
+  assert.match(await call('route_context', { route: '/dashbord' }), typo);
+  assert.match(await call('search_code', { kind: 'hook', route: '/dashbord' }), typo);
+  for (const route of ['/dashboard', '/[user]', '/:user', '/[name]']) assert.doesNotMatch(await call('route_context', { route }), /^!/);
+});
+
+test('trace_api keeps the callers of other paths under a catch-all apart', async (t) => {
+  const { call } = await setup(t, {
+    'app/api/apps/[...args]/route.ts': 'export async function POST() { return Response.json({}); }',
+    'lib/apps.ts': [
+      "export const one = () => fetch('/api/apps/zoom/add', { method: 'POST' });",
+      "export const two = () => fetch('/api/apps/giphy/add', { method: 'POST' });",
+      "export const any = (type) => fetch(`/api/apps/${type}/add`, { method: 'POST' });",
+      "export const rest = (path) => fetch(`/api/apps/${path}`, { method: 'POST' });",
+    ].join('\n'),
+  });
+  const zoom = await call('trace_api', { url: '/api/apps/zoom/add' });
+  assert.match(zoom, /Callers: 3\n/);
+  assert.doesNotMatch(zoom, /giphy/);
+  assert.match(zoom, /1 more request goes to the same handler under another path\. Pass the route itself, \/api\/apps\/\*args, to list all/);
+  assert.match(await call('trace_api', { url: '/api/apps/[...args]' }), /Callers: 4\n/);
+});
+
+test('names from packages win over test mocks, and tRPC calls show their procedure', async (t) => {
+  const { call } = await setup(t, {
+    'components/go.tsx': "'use client';\nimport { useRouter } from 'next/navigation';\nimport { trpc } from '@trpc/react';\nexport function Go() { useRouter(); trpc.viewer.bookings.get.useQuery({ id: 1 }); return null; }",
+    'components/go.test.tsx': "vi.mock('next/navigation', () => ({ useRouter: () => ({ push() {} }) }));",
+  });
+  const router = await call('find_references', { name: 'useRouter' });
+  assert.match(router, /^useRouter comes from next\/navigation\.\n1 use in 1 file/);
+  assert.match(router, /also declared in tests, mocks or inside other code: components\/go\.test\.tsx/);
+  assert.match(await call('search_code', { kind: 'fetch', path: 'components/go.tsx' }), /request trpc\.viewer\.bookings\.get\.useQuery/);
+});
+
+test('check_edit does not guess about routes from a file that does not parse', async (t) => {
+  const { root, call } = await setup(t, {
+    'app/live/page.tsx': "import { cookies } from 'next/headers';\nexport default async function LivePage() { await cookies(); return <p>Live</p>; }",
+  });
+  await call('check_edit');
+  await write(root, 'app/live/page.tsx', "import { cookies } from 'next/headers';\nexport default async function LivePage() { await cookies(); return <p>Live</p>;");
+  await write(root, 'app/api/users/route.ts', 'export async function GET() { return Response.json([]);');
+  const result = await call('check_edit');
+  assert.match(result, /Warnings: 2\n[^]*syntax error[^]*syntax error/);
+  assert.doesNotMatch(result, /is now static|no longer handles|is gone|now runs/);
 });
 
 test('request paths match routes in the order Next.js picks them', () => {
