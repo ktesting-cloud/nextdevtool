@@ -48,7 +48,11 @@ export class CodeIndex {
   private pending: Promise<void> = Promise.resolve();
   private current: ProjectSnapshot | undefined;
 
-  constructor(readonly projectRoot: string, workspace: Workspace, private readonly displayRoot: string) {
+  readonly workspaceRoot: string;
+
+  /** `shownFrom` is the folder that paths are shown for, when a copy of the project is scanned. */
+  constructor(readonly projectRoot: string, workspace: Workspace, readonly displayRoot: string, private readonly shownFrom = projectRoot) {
+    this.workspaceRoot = workspace.root;
     this.project = new ProjectIndex(projectRoot, {
       workspace,
       evaluateConfig: false,
@@ -135,7 +139,7 @@ export class CodeIndex {
       this.filesByPath.set(absolutePath, Object.assign(parsed, {
         absolutePath,
         ownFacts: (parsed as Partial<IndexedFile>).ownFacts ?? parsed.facts,
-        path: toDisplayPath(this.displayRoot, absolutePath),
+        path: toDisplayPath(this.displayRoot, path.resolve(this.shownFrom, mod.relativePath)),
         appPath: mod.relativePath,
         side: client.has(absolutePath) || isPagesClient(mod) || callsClientHook(mod) ? 'client' as const : 'server' as const,
       }));

@@ -101,17 +101,37 @@ For Claude Code, run this in the project folder:
 claude mcp add nextdevtool -- npx -y nextdevtool mcp
 ```
 
-Other agents take the same command in their MCP settings:
+For Cursor, add this to `.cursor/mcp.json` in the project folder:
 
 ```json
 {
   "mcpServers": {
-    "nextdevtool": { "command": "npx", "args": ["-y", "nextdevtool", "mcp"] }
+    "nextdevtool": { "type": "stdio", "command": "npx", "args": ["-y", "nextdevtool", "mcp", "${workspaceFolder}"] }
   }
 }
 ```
 
-In a monorepo with several Next.js apps, add `--app apps/web`. A project folder can follow `mcp`; without one, the current folder is used.
+For Codex, add this to `.codex/config.toml` in a project that Codex trusts:
+
+```toml
+[mcp_servers.nextdevtool]
+command = "npx"
+args = ["-y", "nextdevtool", "mcp"]
+```
+
+For VS Code, add this to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "nextdevtool": { "type": "stdio", "command": "npx", "args": ["-y", "nextdevtool", "mcp"] }
+  }
+}
+```
+
+Other agents take the same command, `npx -y nextdevtool mcp`, in their MCP settings. A project folder can follow `mcp`; without one, the current folder is used.
+
+In a monorepo with several Next.js apps, start it at the root. The agent gets the list of apps and passes the one it needs as `app`. To fix one app instead, add `--app apps/web`.
 
 | Tool | What it does | Example |
 | --- | --- | --- |
@@ -127,9 +147,11 @@ In a monorepo with several Next.js apps, add `--app apps/web`. A project folder 
 
 Requests made through your own API client are linked to their handlers too. A function counts as a client when it puts one of its parameters in a request URL, so `request('/users')`, `api.get('/users')`, an `axios.create()` instance and a hook that returns such a function all work, also across files.
 
-`check_edit` compares the source with how it was when the server started, or with the last `{ "reset": true }`. Restarting the server, for example in a new agent session, starts a new comparison. It reports an env variable when browser code reads it, or when a server component writes `process.env.NAME` straight into an element. A value that first goes through a variable or a helper such as `env.NAME` is not followed, so keep running your type check, tests and build.
+`check_edit` compares the source with the last git commit, so uncommitted work from before the session counts too. Pass `{ "against": "main" }` for another commit or branch. To see only what the agent changes, set a checkpoint first with `{ "checkpoint": true }`. A checkpoint is kept in memory until the server stops. Every answer says what it was compared with. It reports an env variable when browser code reads it, or when a server component writes `process.env.NAME` straight into an element. A value that first goes through a variable or a helper such as `env.NAME` is not followed, so keep running your type check, tests and build.
 
-The server only reads. It covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
+Long lists can be paged with `limit` and `offset`; `change_impact` also takes `list`, such as `{ "name": "Button", "list": "pages", "offset": 25 }`. An answer stops at 30,000 characters. Values that look like credentials written in the source, such as `process.env.KEY ?? "sk-..."`, are shown as `[masked]`. This catches common formats, not every secret.
+
+The server never changes your project. `check_edit` writes the committed source to a temporary folder, scans it and deletes it. The server covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
 
 ### Host the dashboard behind an authenticated proxy
 

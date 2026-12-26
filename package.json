@@ -20,6 +20,9 @@
   },
   "keywords": [
     "nextjs",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
     "inspector",
     "cli",
     "developer-tools",
