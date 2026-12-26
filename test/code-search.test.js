@@ -410,6 +410,22 @@ test('check_edit compares with git, so earlier edits and a restart do not hide a
   await assert.rejects(call('check_edit', { against: '--all' }), /Git finds no commit named "--all"/);
 });
 
+test('check_edit says so when the process that scans a commit cannot start', async (t) => {
+  const { root, call } = await setup(t);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, stdio: 'pipe' });
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'first');
+  await call('list_routes');
+  const { execPath } = process;
+  t.after(() => { process.execPath = execPath; });
+  process.execPath = path.join(root, 'no-such-node');
+  await assert.rejects(call('check_edit'), /The project could not be scanned as it was in HEAD: the separate process for it could not start: .*ENOENT/);
+  // The failure is not kept.
+  process.execPath = execPath;
+  assert.match(await call('check_edit'), /^No scanned source file differs from the last commit/);
+});
+
 test('long answers can be paged and are capped', async (t) => {
   const { call } = await setup(t, {
     'lib/shared.ts': 'export const shared = () => 1;',

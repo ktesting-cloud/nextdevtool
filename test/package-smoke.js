@@ -31,6 +31,15 @@ try {
     [['components/Item.tsx', 'client'], ['components/Menu.tsx', 'client']],
   );
   assert.deepEqual(snapshot.envVariables.map((read) => [read.file, read.side]), [['components/Item.tsx', 'client']]);
+
+  // The check against git runs in a process of its own, which has to be found in the installed package.
+  await writeFile(path.join(root, '.gitignore'), 'node_modules\n*.tgz\n');
+  run('git init -q', root);
+  run('git add .', root);
+  run('git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm first', root);
+  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_edit', arguments: {} } };
+  const answer = JSON.parse(execSync('npx --no-install nextdevtool mcp', { cwd: root, encoding: 'utf8', input: `${JSON.stringify(request)}\n`, stdio: ['pipe', 'pipe', 'inherit'] }));
+  assert.match(answer.result.content[0].text, /^No scanned source file differs from the last commit/);
   console.log(`nextdevtool ${version} installed and scanned a project on ${process.platform}`);
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

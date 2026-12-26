@@ -13,6 +13,7 @@ import { CodeTools, chooseDisplayRoot, INSTRUCTIONS, TOOLS } from './mcp/codeToo
 import { serveMcp } from './mcp/stdio.js';
 import { redactSnapshotEnv } from './ui/env.js';
 import { startVisualizerServer } from './server/index.js';
+import { keepHeapSmall } from './search/memory.js';
 import { isLoopbackTarget, normalizeTargetUrl } from './server/resolveTarget.js';
 import type { VisualizerOptions, VisualizerServer } from './types.js';
 
@@ -89,6 +90,7 @@ async function runMcp(directory: string, app: string | undefined, target: string
     throw new Error(`${normalizeTargetUrl(target)} is not on this computer. The dev_server tool only reads a dev server that runs here.`);
   }
   console.log = console.error;
+  keepHeapSmall();
   const requested = normalizePath(directory);
   const tools = new CodeTools({
     directory: requested,

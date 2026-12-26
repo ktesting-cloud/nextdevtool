@@ -5,7 +5,8 @@ import { CodeIndex, type IndexedFile, type Reference } from '../search/codeIndex
 import { findChangedCode } from '../search/changedCode.js';
 import { checkEdit, takeBaseline, type Baseline } from '../search/editCheck.js';
 import type { CodeScope, Definition, Token } from '../search/fileIndex.js';
-import { changedFiles, findCommit, GitError, ignoredFiles, scanCommit } from '../search/gitBaseline.js';
+import { changedFiles, findCommit, GitError, ignoredFiles } from '../search/gitBaseline.js';
+import { ScanProcessError, scanCommitApart } from '../search/scanCommitProcess.js';
 import { findImpact, type Dependent } from '../search/impact.js';
 import { describeRoute, type RouteUse } from '../search/routeContext.js';
 import {
@@ -216,7 +217,7 @@ interface Project {
   /** State that `check_edit` can compare with: from when the app was first scanned, or set by the agent. */
   checkpoint?: { state: Baseline; at: number; set: boolean };
   /** The last commit that was scanned. */
-  commit?: { id: string; state: Baseline };
+  commit?: { id: string; state: Promise<Baseline> };
 }
 
 /** The search tools for the Next.js apps in a folder. An app is found and scanned on its first call, or by `warmUp`. */
@@ -671,14 +672,20 @@ async function earlierState(project: Project, against: string | undefined): Prom
     if (against) throw new SearchError(`Git finds no commit named "${against}" here. Pass another one, or "checkpoint".`);
     return { ...kept, name: `${kept.name}, because git has no commit to compare with here` };
   }
+  // Checks that arrive together share one scan.
+  if (project.commit?.id !== id) project.commit = { id, state: scanCommitApart(index, id) };
+  const scan = project.commit;
+  let committed: Baseline;
   try {
-    if (project.commit?.id !== id) project.commit = { id, state: await scanCommit(index, id) };
+    committed = await scan.state;
   } catch (error) {
+    if (project.commit === scan) delete project.commit;
     const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
-    if (against) throw new SearchError(`The project could not be scanned as it was in ${ref}: ${reason}`);
+    // An older state would hide what changed before this server started.
+    if (against || error instanceof ScanProcessError) throw new SearchError(`The project could not be scanned as it was in ${ref}: ${reason}.`);
     return { ...kept, name: `${kept.name}, because the last commit could not be scanned (${reason})` };
   }
-  return { state: project.commit.state, commit: id, name: `${ref === 'HEAD' ? 'the last commit' : ref} (${id.slice(0, 7)})` };
+  return { state: committed, commit: id, name: `${ref === 'HEAD' ? 'the last commit' : ref} (${id.slice(0, 7)})` };
 }
 
 function count(number: number, one: string, many = `${one}s`): string {
