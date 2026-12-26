@@ -402,6 +402,7 @@ function changeImpact(index: CodeIndex, { name, file }: SymbolArguments): string
   const components = inside.filter(({ definition }) => definition.kind === 'component');
   const other = inside.filter(({ definition }) => definition.kind !== 'component');
   const endpoints = [...new Map(handlers.map((item) => [item.endpoint.file, item])).values()];
+  const onlyLayouts = around.every(({ route }) => route.kind === 'layout');
   const below = new Set(around.flatMap((item) => item.pages));
   for (const { route } of pages) below.delete(route);
   if (!dependents.length && !pages.length && !around.length && !endpoints.length && !middleware.length) {
@@ -409,9 +410,9 @@ function changeImpact(index: CodeIndex, { name, file }: SymbolArguments): string
   }
 
   const lines = [heading, `A change can affect ${[
-    count(pages.length, 'page'), count(around.length, 'layout or other file around pages', 'layouts or other files around pages'), count(endpoints.length, 'API route'),
+    count(pages.length, 'page'), count(around.length, onlyLayouts ? 'layout' : 'layout or similar file'), count(endpoints.length, 'API route'),
     count(components.length, 'component'), count(other.length, 'other declaration'), count(tests.length, 'test file'),
-  ].filter((text) => !text.startsWith('0 ')).join(', ')}.${below.size ? ` ${count(below.size, 'more page')} ${below.size === 1 ? 'sits' : 'sit'} below those layouts.` : ''}`];
+  ].filter((text) => !text.startsWith('0 ')).join(', ')}.${below.size ? ` ${count(below.size, 'more page')} ${below.size === 1 ? 'sits' : 'sit'} below ${around.length === 1 ? 'that layout' : 'those layouts'}.` : ''}`];
   const section = (title: string, rows: string[], most = MAX_CONTEXT_ROWS) => {
     if (!rows.length) return;
     lines.push('', `${title}: ${rows.length}`, ...rows.slice(0, most));
@@ -419,7 +420,7 @@ function changeImpact(index: CodeIndex, { name, file }: SymbolArguments): string
   };
   const row = (item: Dependent, label: string) => `${placeOf(item.file, item.start)}  ${label}${throughNote(item)}`;
   section('Pages', pages.map(({ route, by }) => row(by, route.path)));
-  section('Layouts and other files around pages', around.map((item) => row(item.by, `${item.route.kind} ${item.route.path} · ${count(item.pages.length, 'page')} below it`)));
+  section(onlyLayouts ? 'Layouts' : 'Layouts and similar files', around.map((item) => row(item.by, `${item.route.kind} ${item.route.path} · ${count(item.pages.length, 'page')} below it`)));
   section('API routes', endpoints.map(({ endpoint, by }) => {
     const callers = traceApi(index, endpoint.path).callers.length;
     return `${row(by, endpoint.path)} · ${callers ? `requested from ${count(callers, 'place')}` : 'no request to it found'}`;

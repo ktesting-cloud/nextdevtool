@@ -11,6 +11,8 @@ export interface Baseline {
   pages: Map<string, RouteInfo[]>;
   /** Methods by API path. */
   handlers: Map<string, { place: string; methods: string[] }>;
+  /** Where each request is made, and the API paths that answer it. */
+  requests: Map<string, { place: string; paths: string[] }>;
   problems: Map<string, Problem>;
 }
 
@@ -48,11 +50,19 @@ export function takeBaseline(index: CodeIndex): Baseline {
       methods: [...known?.methods ?? [], ...endpoint.methods],
     });
   }
+  const requests: Baseline['requests'] = new Map();
+  for (const file of files) {
+    for (const site of file.facts) {
+      if (site.kind !== 'fetch' || !site.url || site.forwards) continue;
+      const paths = handlersFor(index, readRequestPath(site.url, index.snapshot.nextConfig?.basePath)).map((endpoint) => endpoint.path);
+      if (paths.length) requests.set(`${file.path}\0${factLabel(site)}`, { place: `${file.path}:${file.lineAt(site.start)}`, paths });
+    }
+  }
   return {
     takenAt: Date.now(),
     sources: new Map(files.map((file) => [file.path, file.source])),
     sides: new Map(files.map((file) => [file.path, file.side])),
-    pages, handlers,
+    pages, handlers, requests,
     problems: new Map(files.flatMap((file) => findProblems(index, file))),
   };
 }
@@ -84,7 +94,7 @@ export function checkEdit(index: CodeIndex, before: Baseline): EditCheck {
       const from = old?.dataFetching?.renderMode;
       const to = route.dataFetching?.renderMode;
       if (!from || !to || from === to) continue;
-      const reason = route.dataFetching?.reason ?? route.dataFetching?.sources.join(', ');
+      const reason = route.dataFetching?.reason ?? route.dataFetching?.sources.filter((source) => !old?.dataFetching?.sources.includes(source)).join(', ');
       const cached = (mode: string) => mode === 'static' || mode === 'isr';
       if (cached(from) && !cached(to)) {
         result.warnings.push({ place: shown(route), text: `page ${url} was ${from} and now renders on each request${reason ? `\n    ${reason}` : ''}` });
@@ -93,7 +103,12 @@ export function checkEdit(index: CodeIndex, before: Baseline): EditCheck {
   }
   for (const [url, { place, methods }] of before.handlers) {
     const current = now.handlers.get(url);
-    if (!current) result.warnings.push({ place, text: `API route ${url} is gone` });
+    if (!current) {
+      // Another route such as /api/tags/[id] may answer these requests now, which is rarely what they need.
+      const callers = [...now.requests].filter(([key]) => before.requests.get(key)?.paths.includes(url)).map(([, request]) => request.place);
+      const listed = `${callers.slice(0, 5).join(', ')}${callers.length > 5 ? ` and ${callers.length - 5} more` : ''}`;
+      result.warnings.push({ place, text: `API route ${url} is gone${callers.length ? `\n    still requested from ${listed}` : ''}` });
+    }
     else if (current.methods.length) {
       const lost = methods.filter((method) => !current.methods.includes(method));
       if (lost.length) result.warnings.push({ place: current.place, text: `API route ${url} no longer handles ${lost.join(', ')}` });

@@ -311,7 +311,7 @@ test('change_impact follows uses to pages, layouts, API routes and tests', async
     'lib/format.test.ts': "import { money } from './format';\ntest('money', () => { money(1); });",
   });
   const result = await call('change_impact', { name: 'money' });
-  assert.match(result, /^function money is declared at lib\/format\.ts:1\.\nA change can affect 1 page, 1 layout or other file around pages, 1 API route, 2 components, 1 other declaration, 1 test file\. 1 more page sits below those layouts\./);
+  assert.match(result, /^function money is declared at lib\/format\.ts:1\.\nA change can affect 1 page, 1 layout, 1 API route, 2 components, 1 other declaration, 1 test file\. 1 more page sits below that layout\./);
   assert.match(result, /Pages: 1\napp\/shop\/view\.tsx:2 {2}\/shop\/again\n/);
   assert.match(result, /app\/shop\/layout\.tsx:2 {2}layout \/shop · 2 pages below it · through Nav > price\n/);
   assert.match(result, /app\/api\/total\/route\.ts:2 {2}\/api\/total · requested from 1 place\n/);
@@ -330,6 +330,9 @@ test('change_impact follows uses to pages, layouts, API routes and tests', async
 
 test('check_edit warns about what an edit broke, and only that', async (t) => {
   const { root, call } = await setup(t, {
+    'app/api/tags/count/route.ts': 'export async function GET() { return Response.json(1); }',
+    'app/api/tags/[id]/route.ts': 'export async function DELETE() { return Response.json(1); }',
+    'lib/tags.ts': "import useSWR from 'swr';\nexport const useTagCount = () => useSWR('/api/tags/count');",
     'app/old/page.tsx': 'export default function OldPage() { return <p>Old</p>; }',
     'app/news/page.tsx': 'export default function NewsPage() { return <p>News</p>; }',
     'components/legacy.tsx': "'use client';\nexport function Legacy() { fetch('/api/missing'); return <p>{process.env.LEGACY_KEY}</p>; }",
@@ -350,15 +353,17 @@ test('check_edit warns about what an edit broke, and only that', async (t) => {
   await write(root, 'components/broken.tsx', 'export function Broken() { return <p>; }');
   await write(root, 'app/added/page.tsx', "export default function AddedPage() { return <p>{'new'}</p>; }");
   await rm(path.join(root, 'app/old'), { recursive: true });
+  await rm(path.join(root, 'app/api/tags/count'), { recursive: true });
 
   const result = await call('check_edit', { reset: true });
   assert.match(result, /Changed: .*app\/news\/page\.tsx/);
-  assert.match(result, /Removed: app\/old\/page\.tsx/);
+  assert.match(result, /Removed: .*app\/old\/page\.tsx/);
   assert.match(result, /app\/old\/page\.tsx {2}page \/old is gone/);
   assert.match(result, /app\/news\/page\.tsx {2}page \/news was static and now renders on each request/);
   assert.match(result, /app\/news\/page\.tsx:6 {2}STRIPE_KEY is written into <Card>/);
   assert.match(result, /components\/shell\.tsx:2 {2}SHELL_KEY is read in browser code/);
   assert.match(result, /API route \/api\/users no longer handles POST/);
+  assert.match(result, /API route \/api\/tags\/count is gone\n {4}still requested from lib\/tags\.ts:2\n/);
   assert.match(result, /components\/broken\.tsx:1 {2}syntax error/);
   assert.match(result, /new page \/added, static/);
   assert.match(result, /components\/shell\.tsx now runs in the browser/);
