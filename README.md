@@ -119,11 +119,15 @@ In a monorepo with several Next.js apps, add `--app apps/web`. A project folder 
 | `find_references` | Lists every use of a component, function, hook or type, also under another import name | `{ "name": "UserCard" }` |
 | `trace_api` | Shows the handlers at an API path and the code that calls it | `{ "url": "/api/users/[id]" }` |
 | `route_context` | Describes one page or API route: files, components, requests with their handlers, server actions and env variables | `{ "route": "/dashboard" }` |
+| `change_impact` | Before an edit, lists the pages, layouts, API routes, components and tests that depend on a name or file | `{ "name": "UserCard" }` |
+| `check_edit` | After an edit, warns about lost pages and API routes, pages that became dynamic, env variables that can reach the browser, requests without a handler and syntax errors | `{}` |
 | `read_symbol` | Returns one function or component instead of the whole file | `{ "name": "UserCard" }` |
 
 `search_code` filters by `kind`, `in` (client or server), `route`, `url`, `inside` and `path`. `inside` takes the name of a function, call or element, so `{ "kind": "fetch", "inside": "useEffect" }` finds requests made in an effect. Shortened names work too: `usr card` finds `UserCard`. For text that comes from a JSON translation file, the result is the `t()` call that shows it.
 
 Requests made through your own API client are linked to their handlers too. A function counts as a client when it puts one of its parameters in a request URL, so `request('/users')`, `api.get('/users')`, an `axios.create()` instance and a hook that returns such a function all work, also across files.
+
+`check_edit` compares the source with how it was when the server started, or with the last `{ "reset": true }`. Restarting the server, for example in a new agent session, starts a new comparison. It reports an env variable when browser code reads it, or when a server component writes `process.env.NAME` straight into an element. A value that first goes through a variable or a helper such as `env.NAME` is not followed, so keep running your type check, tests and build.
 
 The server only reads. It covers the app and the workspace packages the app imports, and picks up saved files on the next call. It does not run your code or read `.env` files.
 

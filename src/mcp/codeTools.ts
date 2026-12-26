@@ -1,7 +1,9 @@
 import path from 'node:path';
 import { discoverWorkspace, selectWorkspaceApp } from '../analyzer/workspace.js';
 import { CodeIndex, type IndexedFile, type Reference } from '../search/codeIndex.js';
-import type { CodeScope, Token } from '../search/fileIndex.js';
+import { checkEdit, takeBaseline, type Baseline } from '../search/editCheck.js';
+import type { CodeScope, Definition, Token } from '../search/fileIndex.js';
+import { findImpact, type Dependent } from '../search/impact.js';
 import { describeRoute, type RouteUse } from '../search/routeContext.js';
 import {
   describeEndpointPlace, endpointLabel, factLabel, findDefinitions, functionName, handlerPlace, KINDS, lineStart, packageReferences, referencesTo,
@@ -96,6 +98,33 @@ export const TOOLS: readonly McpTool[] = [
     },
   },
   {
+    name: 'change_impact',
+    title: 'See what a change affects',
+    description: 'Before editing a component, function, hook, type or file, list what depends on it, directly and through other code: components, pages, layouts, API routes and tests. ' +
+      'Each row gives the line that uses it and what it is reached through. Pass a name, a file, or both.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Exact name.' },
+        file: { type: 'string', description: 'File that declares it. Alone, it covers everything the file declares.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'check_edit',
+    title: 'Check an edit',
+    description: 'After editing, compare the project with how it was when this server started. Warns when a page or API route is gone, a static page now renders on each request, ' +
+      'an env variable that is not public can reach the browser, a request has no handler, or a file has a syntax error. It reads source only, so still run the type check, tests and build.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        reset: { type: 'boolean', description: 'After this check, compare later checks with the project as it is now.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'read_symbol',
     title: 'Read one symbol',
     description: `Return the source of one function, component, type or variable with line numbers, instead of the whole file. Give a name, or a file and line to get the function around that line. Up to ${MAX_SOURCE_LINES} lines.`,
@@ -122,6 +151,7 @@ export interface CodeToolsOptions {
 /** The search tools for one Next.js app. The app is found and scanned on the first call, or by `warmUp`. */
 export class CodeTools {
   private opened: Promise<{ index: CodeIndex; translations: Translations }> | undefined;
+  private baseline: Baseline | undefined;
 
   constructor(private readonly options: CodeToolsOptions) {}
 
@@ -136,6 +166,12 @@ export class CodeTools {
     if (name === 'find_references') return references(index, args as unknown as ReferenceArguments);
     if (name === 'trace_api') return trace(index, args as unknown as TraceArguments);
     if (name === 'route_context') return routeContext(index, args as unknown as { route: string });
+    if (name === 'change_impact') return changeImpact(index, args as SymbolArguments);
+    if (name === 'check_edit') {
+      const before = this.baseline!;
+      if (args.reset) this.baseline = takeBaseline(index);
+      return editReport(index, before, Boolean(args.reset));
+    }
     return readSymbol(index, args as SymbolArguments);
   }
 
@@ -147,6 +183,8 @@ export class CodeTools {
     });
     const ready = await this.opened;
     await ready.index.refresh();
+    // Later edits are compared with the first scan.
+    this.baseline ??= takeBaseline(ready.index);
     return ready;
   }
 
@@ -179,6 +217,8 @@ function checkArguments(name: string, args: Record<string, unknown>): void {
       if (!Number.isInteger(value) || (value as number) < minimum || (value as number) > maximum) {
         throw new SearchError(`"${key}" must be a whole number${maximum === Infinity ? ` of at least ${minimum}` : ` from ${minimum} to ${maximum}`}.`);
       }
+    } else if (property.type === 'boolean') {
+      if (typeof value !== 'boolean') throw new SearchError(`"${key}" must be true or false.`);
     } else if (typeof value !== 'string') throw new SearchError(`"${key}" must be a string.`);
     else if (property.enum && !property.enum.includes(value)) throw new SearchError(`"${key}" must be one of ${property.enum.join(', ')}.`);
   }
@@ -325,16 +365,117 @@ function routeContext(index: CodeIndex, { route }: { route: string }): string {
   return lines.join('\n');
 }
 
+function changeImpact(index: CodeIndex, { name, file }: SymbolArguments): string {
+  if (!name && !file) throw new SearchError('Pass a name, a file, or both.');
+  let places: SymbolPlace[];
+  if (name) {
+    places = findDefinitions(index, name, file);
+    if (!places.length) throw new SearchError(`Nothing in the scanned files declares ${name}. Names are case-sensitive here. search_code also finds partial names.`);
+    if (places.length > 1) {
+      return [`${places.length} declarations are named ${name}. Pass file to pick one.`,
+        ...places.slice(0, 15).map((place) => `${placeOf(place.file, place.definition.start)}  ${place.definition.kind}`),
+        ...(places.length > 15 ? [`${places.length - 15} more are not shown.`] : [])].join('\n');
+    }
+  } else {
+    const found = findFile(index, file!);
+    places = found.definitions.filter((definition) => definition.topLevel).map((definition) => ({ file: found, definition }));
+    if (!places.length) return `${found.path} declares nothing by name${found.reExports.length ? '. It only passes on names from other files, so ask about one of those' : ''}.`;
+  }
+
+  const first = places[0]!;
+  let note = '';
+  if (name && !first.definition.topLevel) {
+    const { definition } = first;
+    const outer = first.file.definitions.find((item) => item.topLevel && definition.start >= item.from && definition.start < item.end);
+    if (outer) {
+      places = [{ file: first.file, definition: outer }];
+      note = ` inside ${outer.name}, so this lists what depends on ${outer.name}`;
+    }
+  }
+  const { dependents, pages, around, handlers, middleware, tests } = findImpact(index, places);
+  const heading = name ? `${first.definition.kind} ${name} is declared at ${placeOf(first.file, first.definition.start)}${note}.`
+    : `${first.file.path} declares ${places.slice(0, 8).map(({ definition }) => definition.name).join(', ')}${places.length > 8 ? ` and ${places.length - 8} more` : ''}.`;
+  const code = dependents.filter((item): item is Dependent & { definition: Definition } => item.definition !== undefined && !tests.includes(item.file));
+  // What a route file declares is already listed as the route.
+  const routeFiles = new Set([...[...pages, ...around].map(({ route }) => route.file), ...handlers.map(({ endpoint }) => endpoint.file)]);
+  const inside = code.filter(({ file }) => !routeFiles.has(file.appPath));
+  const components = inside.filter(({ definition }) => definition.kind === 'component');
+  const other = inside.filter(({ definition }) => definition.kind !== 'component');
+  const endpoints = [...new Map(handlers.map((item) => [item.endpoint.file, item])).values()];
+  const below = new Set(around.flatMap((item) => item.pages));
+  for (const { route } of pages) below.delete(route);
+  if (!dependents.length && !pages.length && !around.length && !endpoints.length && !middleware.length) {
+    return `${heading}\nNothing else in the scanned files uses it.`;
+  }
+
+  const lines = [heading, `A change can affect ${[
+    count(pages.length, 'page'), count(around.length, 'layout or other file around pages', 'layouts or other files around pages'), count(endpoints.length, 'API route'),
+    count(components.length, 'component'), count(other.length, 'other declaration'), count(tests.length, 'test file'),
+  ].filter((text) => !text.startsWith('0 ')).join(', ')}.${below.size ? ` ${count(below.size, 'more page')} ${below.size === 1 ? 'sits' : 'sit'} below those layouts.` : ''}`];
+  const section = (title: string, rows: string[], most = MAX_CONTEXT_ROWS) => {
+    if (!rows.length) return;
+    lines.push('', `${title}: ${rows.length}`, ...rows.slice(0, most));
+    if (rows.length > most) lines.push(`${rows.length - most} more.`);
+  };
+  const row = (item: Dependent, label: string) => `${placeOf(item.file, item.start)}  ${label}${throughNote(item)}`;
+  section('Pages', pages.map(({ route, by }) => row(by, route.path)));
+  section('Layouts and other files around pages', around.map((item) => row(item.by, `${item.route.kind} ${item.route.path} · ${count(item.pages.length, 'page')} below it`)));
+  section('API routes', endpoints.map(({ endpoint, by }) => {
+    const callers = traceApi(index, endpoint.path).callers.length;
+    return `${row(by, endpoint.path)} · ${callers ? `requested from ${count(callers, 'place')}` : 'no request to it found'}`;
+  }));
+  section('Runs before requests', middleware.map(({ file, by }) => row(by, file)));
+  section('Components, nearest first', components.map((item) => row(item, item.definition.name)), 12);
+  section('Other code, nearest first', other.map((item) => row(item, `${item.definition.kind} ${item.definition.name}`)), 12);
+  section('Tests', tests.map((file) => file.path));
+  return lines.join('\n');
+}
+
+/** The names between a dependent and the edited code. A direct use has none. */
+function throughNote(item: Dependent): string {
+  const names: string[] = [];
+  for (let step = item.through; step?.through; step = step.through) names.push(step.definition?.name ?? path.posix.basename(step.file.path));
+  if (!names.length) return '';
+  return ` · through ${names.length > 4 ? `${names.slice(0, 2).join(' > ')} > … > ${names.at(-1)}` : names.join(' > ')}`;
+}
+
+function editReport(index: CodeIndex, before: Baseline, reset: boolean): string {
+  const { changed, added, removed, warnings, notes, older } = checkEdit(index, before);
+  const minutes = Math.round((Date.now() - before.takenAt) / 60_000);
+  const since = `the state from ${minutes < 1 ? 'less than a minute' : minutes < 120 ? count(minutes, 'minute') : `${Math.round(minutes / 60)} hours`} ago`;
+  const again = reset ? ['', 'Later checks compare with the project as it is now.'] : [];
+  if (!changed.length && !added.length && !removed.length) return [`No scanned source file differs from ${since}.`, ...again].join('\n');
+  const list = (what: string, files: string[]) => files.length ? [`${what}: ${files.slice(0, 10).join(', ')}${files.length > 10 ? ` and ${files.length - 10} more` : ''}`] : [];
+  const cap = (rows: string[]) => rows.length > MAX_CONTEXT_ROWS ? [...rows.slice(0, MAX_CONTEXT_ROWS), `${rows.length - MAX_CONTEXT_ROWS} more.`] : rows;
+  return [
+    `Compared with ${since}.`,
+    ...list('Changed', changed), ...list('Added', added), ...list('Removed', removed),
+    '',
+    ...(warnings.length ? [`Warnings: ${warnings.length}`, ...cap(warnings.map(({ place, text }) => `${place}  ${text}`))] : ['No warnings from this edit.']),
+    ...(notes.length ? ['', `Also changed: ${notes.length}`, ...cap(notes)] : []),
+    ...(older ? ['', `${count(older, 'similar problem')} ${older === 1 ? 'was' : 'were'} there before and ${older === 1 ? 'is' : 'are'} not listed.`] : []),
+    ...again,
+  ].join('\n');
+}
+
+function count(number: number, one: string, many = `${one}s`): string {
+  return `${number} ${number === 1 ? one : many}`;
+}
+
+function findFile(index: CodeIndex, name: string): IndexedFile {
+  const wanted = name.replace(/\\/g, '/').replace(/^\.\//, '');
+  const all = [...index.files.values()];
+  const matches = all.filter((file) => file.path === wanted || file.appPath === wanted || file.absolutePath === name);
+  const found = matches.length ? matches : all.filter((file) => file.path.endsWith(`/${wanted}`));
+  if (!found.length) throw new SearchError(`No scanned file is at ${name}.`);
+  if (found.length > 1) throw new SearchError(`More than one file ends in ${name}:\n${found.slice(0, 10).map((file) => `  ${file.path}`).join('\n')}`);
+  return found[0]!;
+}
+
 function readSymbol(index: CodeIndex, args: SymbolArguments): string {
   if (args.line !== undefined) {
     if (!args.file) throw new SearchError('Pass file together with line.');
-    const wanted = args.file.replace(/\\/g, '/').replace(/^\.\//, '');
-    const all = [...index.files.values()];
-    const matches = all.filter((file) => file.path === wanted || file.appPath === wanted || file.absolutePath === args.file);
-    const found = matches.length ? matches : all.filter((file) => file.path.endsWith(`/${wanted}`));
-    if (!found.length) throw new SearchError(`No scanned file is at ${args.file}.`);
-    if (found.length > 1) throw new SearchError(`More than one file ends in ${args.file}:\n${found.slice(0, 10).map((file) => `  ${file.path}`).join('\n')}`);
-    const file = found[0]!;
+    const file = findFile(index, args.file);
     const lines = file.source.replace(/\n$/, '').split('\n').length;
     if (args.line > lines) throw new SearchError(`${file.path} has ${lines} ${lines === 1 ? 'line' : 'lines'}.`);
     const start = lineStart(file, args.line);
