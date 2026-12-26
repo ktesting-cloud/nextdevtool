@@ -2,16 +2,19 @@ import path from 'node:path';
 import { TEST_FILE } from '../analyzer/clientModules.js';
 import { discoverWorkspace, selectWorkspaceApp, type Workspace, type WorkspacePackage } from '../analyzer/workspace.js';
 import { CodeIndex, type IndexedFile, type Reference } from '../search/codeIndex.js';
+import { findChangedCode } from '../search/changedCode.js';
 import { checkEdit, takeBaseline, type Baseline } from '../search/editCheck.js';
 import type { CodeScope, Definition, Token } from '../search/fileIndex.js';
-import { findCommit, GitError, ignoredFiles, scanCommit } from '../search/gitBaseline.js';
+import { changedFiles, findCommit, GitError, ignoredFiles, scanCommit } from '../search/gitBaseline.js';
 import { findImpact, type Dependent } from '../search/impact.js';
 import { describeRoute, type RouteUse } from '../search/routeContext.js';
 import {
   describeEndpointPlace, dynamicMatchNote, endpointLabel, factLabel, findDefinitions, functionName, handlerPlace, KINDS, lineStart, packageReferences, referencesTo,
   SearchError, searchCode, traceApi, type Hit, type SearchOptions, type SymbolPlace,
 } from '../search/search.js';
+import { readRoutePattern, sameRoute } from '../search/urls.js';
 import { Translations } from '../search/translations.js';
+import { devServerReport, type DevServerArguments } from './devServer.js';
 import { maskSecrets } from './secrets.js';
 import type { McpTool } from './stdio.js';
 
@@ -26,6 +29,8 @@ const MAX_ENV_NAMES = 40;
 const MAX_SOURCE_LINE = 500;
 /** Longest answer of any tool. Agents cut or refuse much longer ones. */
 const MAX_ANSWER = 30_000;
+/** Routes that list_routes returns, one line each. */
+const MAX_ROUTES = 200;
 const MOCK_FILE = /(?:^|[/._-])mocks?(?:[/._-]|$)|(?:^|\/)tests?\//i;
 const IMPACT_LISTS = ['pages', 'layouts', 'api', 'components', 'other', 'tests'] as const;
 
@@ -33,7 +38,7 @@ const limit = { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: 'H
 const offset = { type: 'integer', minimum: 0, description: 'Results to skip, to read the next page.' };
 
 export const INSTRUCTIONS = 'Search the source of this Next.js app by meaning. Results give a file and line, so read_symbol or a short read of the file is enough after a search. ' +
-  'It covers the app and the workspace packages it imports, not node_modules. Files changed on disk are picked up on the next call. No dev server is needed. ' +
+  'It covers the app and the workspace packages it imports, not node_modules. Files changed on disk are picked up on the next call. Only dev_server needs a running dev server. ' +
   '[masked] stands for a credential written in the source, so read the file itself before you edit that line.';
 
 const app = { type: 'string', description: 'Next.js app to use, by package name or folder such as apps/web. Needed only when the workspace has several.' };
@@ -99,6 +104,21 @@ const APP_TOOLS: readonly McpTool[] = [
     },
   },
   {
+    name: 'list_routes',
+    title: 'List all routes',
+    description: 'Map the whole app in one call: every page with how it renders, every API route with its methods, and middleware, each with its file. Use it first in an unknown project, then route_context for one route.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['page', 'api'], description: 'Only pages, or only API routes and route handlers.' },
+        under: { type: 'string', description: 'Only routes at or below this path, such as /settings or /api/users.' },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_ROUTES, description: `How many routes to return. Default ${MAX_ROUTES}.` },
+        offset,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'route_context',
     title: 'Describe a route',
     description: 'Get what one page or API route is made of in a single short answer: its files and layouts, how it renders, the components it shows, its requests with the handlers behind them, server actions, cached functions and env variables. Use it first when asked to change a page.',
@@ -115,12 +135,14 @@ const APP_TOOLS: readonly McpTool[] = [
     name: 'change_impact',
     title: 'See what a change affects',
     description: 'Before editing a component, function, hook, type or file, list what depends on it, directly and through other code: components, pages, layouts, API routes and tests. ' +
-      'Each row gives the line that uses it and what it is reached through. Pass a name, a file, or both.',
+      'Each row gives the line that uses it and what it is reached through. Pass a name, a file, or both. ' +
+      'With neither, it covers everything changed since the last git commit, so {} after an edit shows which pages to look at and which tests to run.',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Exact name.' },
         file: { type: 'string', description: 'File that declares it. Alone, it covers everything the file declares.' },
+        against: { type: 'string', description: 'Without name and file: cover what changed since this git commit or branch, such as main, or since "checkpoint". Default as in check_edit.' },
         list: { type: 'string', enum: [...IMPACT_LISTS], description: 'Return only this list, to page through a long one with limit and offset.' },
         limit: { ...limit, description: 'Rows to return from the list. Default 25.' },
         offset: { ...offset, description: 'Rows of the list to skip.' },
@@ -140,6 +162,19 @@ const APP_TOOLS: readonly McpTool[] = [
         checkpoint: { type: 'boolean', description: 'After this check, remember the project as it is now, to compare later edits with it. Set one before you start when there is uncommitted work that is not yours. It is lost when the server restarts.' },
         limit: { ...limit, description: 'Warnings to return. Default 25.' },
         offset: { ...offset, description: 'Warnings to skip.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'dev_server',
+    title: 'Read the running dev server',
+    description: 'Ask the running "next dev" of this app (Next.js 16 or later) for compile problems in all routes, runtime errors in the pages open in a browser, and the last lines of its log. Use it after an edit, or when a page fails. The first call can take a while on a large app.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        logs: { type: 'integer', minimum: 0, maximum: 200, description: 'Log lines to return. Default 20.' },
+        query: { type: 'string', description: 'Only log lines that contain this text.' },
       },
       additionalProperties: false,
     },
@@ -171,6 +206,8 @@ export interface CodeToolsOptions {
   app?: string;
   /** Folder that paths in results start from. */
   displayRoot: string;
+  /** Address of the Next.js dev server, when it was given at the start. */
+  target?: string;
 }
 
 interface Project {
@@ -206,7 +243,9 @@ export class CodeTools {
     if (name === 'find_references') return references(index, args as unknown as ReferenceArguments);
     if (name === 'trace_api') return trace(index, args as unknown as TraceArguments);
     if (name === 'route_context') return routeContext(index, args as unknown as { route: string });
-    if (name === 'change_impact') return changeImpact(index, args as ImpactArguments);
+    if (name === 'list_routes') return listRoutes(index, args as RoutesArguments);
+    if (name === 'dev_server') return devServerReport(index, this.options.target, args as DevServerArguments);
+    if (name === 'change_impact') return !args.name && !args.file ? diffImpact(project, args as ImpactArguments) : changeImpact(index, args as ImpactArguments);
     if (name === 'check_edit') return editReport(project, args as EditArguments);
     return readSymbol(index, args as SymbolArguments);
   }
@@ -264,7 +303,8 @@ interface Paging { limit?: number; offset?: number }
 interface ReferenceArguments extends Paging { name: string; file?: string }
 interface TraceArguments extends Paging { url: string }
 interface SymbolArguments { name?: string; file?: string; line?: number }
-interface ImpactArguments extends Paging { name?: string; file?: string; list?: typeof IMPACT_LISTS[number] }
+interface RoutesArguments extends Paging { kind?: 'page' | 'api'; under?: string }
+interface ImpactArguments extends Paging { name?: string; file?: string; against?: string; list?: typeof IMPACT_LISTS[number] }
 interface EditArguments extends Paging { against?: string; checkpoint?: boolean }
 
 interface PropertySchema { type: string; enum?: string[]; minimum?: number; maximum?: number }
@@ -396,6 +436,27 @@ function listNames(what: string, names: string[]): string[] {
   return [`${what} (${unique.length}): ${unique.slice(0, 8).join(', ')}${unique.length > 8 ? ', …' : ''}`];
 }
 
+function listRoutes(index: CodeIndex, { kind, under, limit: size = MAX_ROUTES, offset: from = 0 }: RoutesArguments): string {
+  const { routes, apiEndpoints, middleware } = index.snapshot;
+  const wanted = readRoutePattern(under ?? '/');
+  const below = (route: string) => sameRoute(readRoutePattern(route).slice(0, wanted.length), wanted);
+  const found = routes.filter((route) => (route.kind === 'page' ? kind !== 'api' : (route.kind === 'route' || route.kind === 'api') && kind !== 'page') && below(route.path))
+    .sort((a, b) => Number(a.kind !== 'page') - Number(b.kind !== 'page') || (a.path < b.path ? -1 : a.path > b.path ? 1 : a.file < b.file ? -1 : 1));
+  if (!found.length) return under ? `No route is at or below ${under}.` : 'No routes found.';
+  const pages = found.filter((route) => route.kind === 'page').length;
+  const page = found.slice(from, from + size);
+  const lines = [`${[count(pages, 'page'), count(found.length - pages, 'API route')].filter((text) => !text.startsWith('0 ')).join(', ')}${pageNote(page.length, found.length, from)}`];
+  for (const [at, route] of page.entries()) {
+    const isPage = route.kind === 'page';
+    if (!at || isPage !== (page[at - 1]!.kind === 'page')) lines.push('', isPage ? 'Pages' : 'API routes');
+    const methods = [...new Set(apiEndpoints.filter((endpoint) => endpoint.file === route.file && endpoint.path).flatMap((endpoint) => endpoint.methods))];
+    const label = isPage ? route.dataFetching?.renderMode : methods.join(', ') || 'any method';
+    lines.push(`${route.path}  ${label ? `${label} · ` : ''}${index.byAppPath(route.file)?.path ?? route.file}`);
+  }
+  if (!under && !kind && !from && middleware.items.length) lines.push('', 'Runs before requests', ...middleware.items.map(({ file }) => index.byAppPath(file)?.path ?? file));
+  return lines.join('\n');
+}
+
 function routeContext(index: CodeIndex, { route }: { route: string }): string {
   const { main, around, own, shared } = describeRoute(index, route);
   const shownPath = (file: string) => index.byAppPath(file)?.path ?? file;
@@ -446,9 +507,34 @@ function routeContext(index: CodeIndex, { route }: { route: string }): string {
   return lines.join('\n');
 }
 
-function changeImpact(index: CodeIndex, { name, file, list, limit: size, offset: from = 0 }: ImpactArguments): string {
-  if (!list && (size !== undefined || from)) throw new SearchError(`Pass list together with limit or offset: ${IMPACT_LISTS.join(', ')}.`);
-  if (!name && !file) throw new SearchError('Pass a name, a file, or both.');
+/** What the changes since an earlier state can affect. */
+async function diffImpact(project: Project, args: ImpactArguments): Promise<string> {
+  const { index } = project;
+  const { state: before, name, commit } = await earlierState(project, args.against?.trim());
+  const code = findChangedCode(index, before.declarations, await generatedFiles(index, before));
+  const { places, changed, added, removed, gone, unfollowed } = code;
+  const scanned = new Set([...changed, ...added, ...removed]);
+  const others = (commit ? await changedFiles(index.workspaceRoot, commit).catch(() => []) : [])
+    .filter((file) => !index.files.has(file)).map((file) => path.relative(index.displayRoot, file).split(path.sep).join('/')).filter((file) => !scanned.has(file));
+  const facts = [
+    ...listFiles('Changed', changed), ...listFiles('Added', added), ...listFiles('Removed', removed),
+    ...listFiles('Declarations removed', gone),
+    ...listFiles('Not followed, because they declare nothing by name', unfollowed),
+    ...listFiles('Not followed, because the scan does not cover them', others),
+    ...(gone.length || removed.length ? ['Uses of removed code are not followed. The type check finds those.'] : []),
+  ];
+  if (!facts.length) return `No code differs from ${name}. Comments and formatting around declarations are left out.`;
+  const names = places.map(({ definition }) => definition.name);
+  const heading = [
+    `Compared with ${name}.`, ...facts, '',
+    names.length ? `${count(names.length, 'declaration')} changed or new: ${names.slice(0, 15).join(', ')}${names.length > 15 ? ` and ${names.length - 15} more` : ''}.` : 'No changed declaration to follow.',
+  ].join('\n');
+  return names.length ? impactReport(index, places, heading, args) : heading;
+}
+
+function changeImpact(index: CodeIndex, args: ImpactArguments): string {
+  const { name, file } = args;
+  if (args.against) throw new SearchError('"against" covers everything that changed, so leave out name and file.');
   let places: SymbolPlace[];
   if (name) {
     places = findDefinitions(index, name, file);
@@ -474,9 +560,14 @@ function changeImpact(index: CodeIndex, { name, file, list, limit: size, offset:
       note = ` inside ${outer.name}, so this lists what depends on ${outer.name}`;
     }
   }
-  const { dependents, pages, around, handlers, middleware, tests } = findImpact(index, places);
   const heading = name ? `${first.definition.kind} ${name} is declared at ${placeOf(first.file, first.definition.start)}${note}.`
     : `${first.file.path} declares ${places.slice(0, 8).map(({ definition }) => definition.name).join(', ')}${places.length > 8 ? ` and ${places.length - 8} more` : ''}.`;
+  return impactReport(index, places, heading, args);
+}
+
+function impactReport(index: CodeIndex, places: SymbolPlace[], heading: string, { name, file, list, limit: size, offset: from = 0 }: ImpactArguments): string {
+  if (!list && (size !== undefined || from)) throw new SearchError(`Pass list together with limit or offset: ${IMPACT_LISTS.join(', ')}.`);
+  const { dependents, pages, around, handlers, middleware, tests } = findImpact(index, places);
   const code = dependents.filter((item): item is Dependent & { definition: Definition } => item.definition !== undefined && !tests.includes(item.file));
   // What a route file declares is already listed as the route.
   const routeFiles = new Set([...[...pages, ...around].map(({ route }) => route.file), ...handlers.map(({ endpoint }) => endpoint.file)]);
@@ -501,7 +592,8 @@ function changeImpact(index: CodeIndex, { name, file, list, limit: size, offset:
     lines.push('', `${title}: ${rows.length}${list ? pageNote(page.length, rows.length, from) : ''}`, ...page);
     if (!list && rows.length > most) lines.push(`${rows.length - most} more. Pass list "${key}" with offset ${most}.`);
   };
-  const row = (item: Dependent, label: string) => `${placeOf(item.file, item.start)}  ${label}${throughNote(item)}`;
+  const several = !name && !file && places.length > 1;
+  const row = (item: Dependent, label: string) => `${placeOf(item.file, item.start)}  ${label}${throughNote(item)}${several ? sourceNote(item) : ''}`;
   section('pages', 'Pages', pages.map(({ route, by }) => row(by, route.path)));
   section('layouts', onlyLayouts ? 'Layouts' : 'Layouts and similar files', around.map((item) => row(item.by, `${item.route.kind} ${item.route.path} · ${count(item.pages.length, 'page')} below it`)));
   section('api', 'API routes', endpoints.map(({ endpoint, by }) => {
@@ -523,22 +615,37 @@ function throughNote(item: Dependent): string {
   return ` · through ${names.length > 4 ? `${names.slice(0, 2).join(' > ')} > … > ${names.at(-1)}` : names.join(' > ')}`;
 }
 
+/** With several edits, the one that a dependent is reached from. */
+function sourceNote(item: Dependent): string {
+  if (!item.through) return ' · changed itself';
+  let source = item.through;
+  while (source.through) source = source.through;
+  return ` · uses changed ${source.definition?.name ?? source.file.path}`;
+}
+
+/** New files that git ignores. A commit has no generated files, so the ones on disk would all look new. */
+async function generatedFiles(index: CodeIndex, before: Baseline): Promise<Set<string>> {
+  const added = [...index.files.values()].filter((file) => !before.sources.has(file.path));
+  const ignored = await ignoredFiles(index.projectRoot, added.map((file) => file.absolutePath)).catch(() => new Set<string>());
+  return new Set(added.filter((file) => ignored.has(file.absolutePath)).map((file) => file.path));
+}
+
+function listFiles(what: string, files: string[]): string[] {
+  return files.length ? [`${what}: ${files.slice(0, 10).join(', ')}${files.length > 10 ? ` and ${files.length - 10} more` : ''}`] : [];
+}
+
 async function editReport(project: Project, { against, checkpoint = false, limit: size = MAX_CONTEXT_ROWS, offset: from = 0 }: EditArguments): Promise<string> {
   const { index } = project;
   const { state: before, name } = await earlierState(project, against?.trim());
-  // A commit has no generated files, so the ones on disk would all look new.
-  const added = [...index.files.values()].filter((file) => !before.sources.has(file.path));
-  const ignored = await ignoredFiles(index.projectRoot, added.map((file) => file.absolutePath)).catch(() => new Set<string>());
-  const result = checkEdit(index, before, new Set(added.filter((file) => ignored.has(file.absolutePath)).map((file) => file.path)));
+  const result = checkEdit(index, before, await generatedFiles(index, before));
   if (checkpoint) project.checkpoint = { state: takeBaseline(index), at: Date.now(), set: true };
   const again = checkpoint ? ['', 'Checkpoint set. Later checks compare with the project as it is now, until this server restarts.'] : [];
   const { changed, removed, warnings, notes, older } = result;
   if (![changed, result.added, removed, warnings, notes].some((rows) => rows.length)) return [`No scanned source file differs from ${name}.`, ...again].join('\n');
-  const list = (what: string, files: string[]) => files.length ? [`${what}: ${files.slice(0, 10).join(', ')}${files.length > 10 ? ` and ${files.length - 10} more` : ''}`] : [];
   const page = warnings.slice(from, from + size);
   return [
     `Compared with ${name}.`,
-    ...list('Changed', changed), ...list('Added', result.added), ...list('Removed', removed),
+    ...listFiles('Changed', changed), ...listFiles('Added', result.added), ...listFiles('Removed', removed),
     '',
     ...(warnings.length ? [`Warnings: ${warnings.length}${pageNote(page.length, warnings.length, from)}`, ...page.map(({ place, text }) => `${place}  ${text}`)] : ['No warnings from these changes.']),
     ...(notes.length ? ['', `Also changed: ${notes.length}`, ...notes.slice(0, MAX_CONTEXT_ROWS), ...(notes.length > MAX_CONTEXT_ROWS ? [`${notes.length - MAX_CONTEXT_ROWS} more.`] : [])] : []),
@@ -548,7 +655,7 @@ async function editReport(project: Project, { against, checkpoint = false, limit
 }
 
 /** The state that an edit is compared with, and what to call it. */
-async function earlierState(project: Project, against: string | undefined): Promise<{ state: Baseline; name: string }> {
+async function earlierState(project: Project, against: string | undefined): Promise<{ state: Baseline; name: string; commit?: string }> {
   const { index } = project;
   const { state, at, set } = project.checkpoint!;
   const minutes = Math.round((Date.now() - at) / 60_000);
@@ -571,7 +678,7 @@ async function earlierState(project: Project, against: string | undefined): Prom
     if (against) throw new SearchError(`The project could not be scanned as it was in ${ref}: ${reason}`);
     return { ...kept, name: `${kept.name}, because the last commit could not be scanned (${reason})` };
   }
-  return { state: project.commit.state, name: `${ref === 'HEAD' ? 'the last commit' : ref} (${id.slice(0, 7)})` };
+  return { state: project.commit.state, commit: id, name: `${ref === 'HEAD' ? 'the last commit' : ref} (${id.slice(0, 7)})` };
 }
 
 function count(number: number, one: string, many = `${one}s`): string {

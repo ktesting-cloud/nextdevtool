@@ -122,6 +122,7 @@ async function postJsonRpc(
   message: unknown,
   sessionId: string | null,
   signal: AbortSignal,
+  timeoutMs: number,
 ): Promise<RpcResponse> {
   const headers: Record<string, string> = {
     accept: 'application/json, text/event-stream',
@@ -134,7 +135,7 @@ async function postJsonRpc(
     headers,
     body: JSON.stringify(message),
     redirect: 'manual',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(MCP_TIMEOUT_MS)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
   });
   const { text: body, truncated } = await readBoundedText(response.body, MAX_MCP_RESPONSE);
   if (truncated) throw new Error('MCP response exceeded the size limit');
@@ -151,7 +152,7 @@ export interface NextMcpClient {
 }
 
 /** Small Streamable HTTP client for the Next.js dev server's `/_next/mcp`. */
-export function createMcpClient(endpoint: string): NextMcpClient {
+export function createMcpClient(endpoint: string, timeoutMs = MCP_TIMEOUT_MS): NextMcpClient {
   let sessionId: string | null = null;
   let triedInitialize = false;
 
@@ -170,13 +171,14 @@ export function createMcpClient(endpoint: string): NextMcpClient {
       },
       null,
       signal,
+      timeoutMs,
     );
     if (init.sessionId) sessionId = init.sessionId;
     if (init.status < 200 || init.status >= 300) {
       throw new Error(`MCP initialize failed: HTTP ${init.status}`);
     }
     try {
-      await postJsonRpc(endpoint, { jsonrpc: '2.0', method: 'notifications/initialized' }, sessionId, signal);
+      await postJsonRpc(endpoint, { jsonrpc: '2.0', method: 'notifications/initialized' }, sessionId, signal, timeoutMs);
     } catch {
       // The initialized notification is optional for a stateless dev server.
     }
@@ -195,6 +197,7 @@ export function createMcpClient(endpoint: string): NextMcpClient {
           },
           sessionId,
           signal,
+          timeoutMs,
         );
 
       let response = await request();

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { RouteInfo } from '../types.js';
+import { hashDeclarations } from './changedCode.js';
 import type { CodeIndex, IndexedFile } from './codeIndex.js';
 import { describeEndpointPlace, factLabel, functionName, handlerPlace, handlersFor } from './search.js';
 import { readRequestPath } from './urls.js';
@@ -8,6 +9,8 @@ import { readRequestPath } from './urls.js';
 export interface Baseline {
   /** A hash of each file's source. */
   sources: Map<string, string>;
+  /** Hashes of the declarations in each file. */
+  declarations: Map<string, Map<string, string>>;
   sides: Map<string, IndexedFile['side']>;
   pages: Map<string, RouteInfo[]>;
   /** Methods by API path. */
@@ -62,6 +65,7 @@ export function takeBaseline(index: CodeIndex): Baseline {
   }
   return {
     sources: new Map(files.map((file) => [file.path, hash(file.source)])),
+    declarations: new Map(files.map((file) => [file.path, hashDeclarations(file)])),
     sides: new Map(files.map((file) => [file.path, file.side])),
     pages, handlers, requests,
     problems: new Map(files.flatMap((file) => findProblems(index, file))),

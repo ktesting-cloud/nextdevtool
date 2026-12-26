@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -326,7 +326,6 @@ test('change_impact follows uses to pages, layouts, API routes and tests', async
   assert.match(await call('change_impact', { name: 'lonely' }), /Nothing else in the scanned files uses it/);
   assert.match(await call('change_impact', { name: 'Card' }), /^component Card|declarations are named Card/);
   assert.match(await call('change_impact', { name: 'User', file: 'lib/types.ts' }), /\/dashboard/);
-  await assert.rejects(call('change_impact', {}), /Pass a name, a file, or both/);
   await assert.rejects(call('change_impact', { name: 'nope' }), /Nothing in the scanned files declares nope/);
 });
 
@@ -399,6 +398,10 @@ test('check_edit compares with git, so earlier edits and a restart do not hide a
   assert.match(result, /^Compared with the last commit \([0-9a-f]{7}\)\.\nChanged: app\/news\/page\.tsx\nAdded: components\/fresh\.tsx\n/);
   assert.match(result, /page \/news was static and now renders on each request/);
   assert.doesNotMatch(result, /MADE_KEY|generated/);
+  // Files outside the scan are named, and git itself is left as it was.
+  await write(root, 'notes.css', 'a {}');
+  assert.match(await call('change_impact'), /Not followed, because the scan does not cover them: notes\.css/);
+  await rm(path.join(root, 'notes.css'));
   assert.equal(git('status', '--porcelain').toString(), status);
 
   await restarted.call('check_edit', { checkpoint: true });
@@ -491,6 +494,49 @@ test('check_edit does not guess about routes from a file that does not parse', a
   const result = await call('check_edit');
   assert.match(result, /Warnings: 2\n[^]*syntax error[^]*syntax error/);
   assert.doesNotMatch(result, /is now static|no longer handles|is gone|now runs/);
+});
+
+test('list_routes maps every page and API route', async (t) => {
+  const { call } = await setup(t, { 'app/[user]/page.tsx': 'export default function UserPage() { return <p>User</p>; }' });
+  const all = await call('list_routes');
+  assert.match(all, /^\d+ pages, \d+ API routes\n\nPages\n\/:user {2}\S+ · app\/\[user\]\/page\.tsx\n/);
+  assert.match(all, /\nAPI routes\n[^]*\/api\/users {2}GET, POST · app\/api\/users\/route\.ts/);
+  const pages = await call('list_routes', { kind: 'page', limit: 1 });
+  assert.match(pages, /Showing 1 to 1\. Pass offset 1 for more/);
+  assert.doesNotMatch(pages, /API route/);
+  const users = await call('list_routes', { under: '/api/users' });
+  assert.match(users, /\/api\/users\/:id/);
+  assert.doesNotMatch(users, /\/:user |\/dashboard/);
+  assert.equal(await call('list_routes', { under: '/nowhere' }), 'No route is at or below /nowhere.');
+});
+
+test('change_impact without a name covers what changed', async (t) => {
+  const { root, call } = await setup(t, {
+    'lib/price.ts': "import { round } from './round';\n// Prices\nexport function price() { return round(1); }\nexport function other() { return 2; }\nexport function old() { return 3; }",
+    'lib/round.ts': 'export const round = (value: number) => value;',
+    'lib/floor.ts': 'export const round = (value: number) => Math.floor(value);',
+    'app/price/page.tsx': "import { price } from '@/lib/price';\nexport default function PricePage() { return <p>{price()}</p>; }",
+    'app/other/page.tsx': "import { other } from '@/lib/price';\nexport default function OtherPage() { return <p>{other()}</p>; }",
+  });
+  assert.match(await call('change_impact'), /^No code differs/);
+  const text = await readFile(path.join(root, 'lib/price.ts'), 'utf8');
+  await write(root, 'lib/price.ts', text.replace('// Prices', '// All prices'));
+  assert.match(await call('change_impact'), /^No code differs/);
+
+  // Only the import differs, which changes what price() does.
+  await write(root, 'lib/price.ts', text.replace('./round', './floor').replace(/\nexport function old.*/, ''));
+  const result = await call('change_impact');
+  assert.match(result, /Changed: lib\/price\.ts\nDeclarations removed: old \(lib\/price\.ts\)/);
+  assert.match(result, /1 declaration changed or new: price\./);
+  assert.match(result, /Pages: 1\napp\/price\/page\.tsx:2 {2}\/price\n?/);
+  assert.doesNotMatch(result, /\/other/);
+
+  // A directive changes the whole file.
+  await write(root, 'lib/price.ts', `'use client';\n${text}`);
+  const whole = await call('change_impact', { list: 'pages' });
+  assert.match(whole, /3 declarations changed or new/);
+  assert.match(whole, /Pages: 2\n.*\/other · uses changed other\n.*\/price · uses changed price/);
+  await assert.rejects(call('change_impact', { name: 'price', against: 'HEAD' }), /leave out name and file/);
 });
 
 test('request paths match routes in the order Next.js picks them', () => {
