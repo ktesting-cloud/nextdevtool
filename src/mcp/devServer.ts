@@ -68,7 +68,9 @@ export async function devServerReport(index: CodeIndex, target: string | undefin
     }
   }
   if (log) {
-    const file = 'value' in log ? await projectLogPath(index.projectRoot, distDir, log.value) : null;
+    // The dev server can know the folder by another name, such as a link or a short Windows name.
+    const real = 'value' in log && log.value ? await realpath(log.value).catch(() => null) : null;
+    const file = await projectLogPath(index.projectRoot, distDir, real);
     const rows = file ? await readLog(file, query).catch(() => undefined) : undefined;
     if (!rows) lines.push('', 'Log: not available.');
     else if (!rows.length) lines.push('', query ? `Log: no recent line contains "${query}".` : 'Log: empty.');
