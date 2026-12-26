@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { TEST_FILE } from '../analyzer/clientModules.js';
 import { discoverWorkspace, selectWorkspaceApp, type Workspace, type WorkspacePackage } from '../analyzer/workspace.js';
 import { CodeIndex, type IndexedFile, type Reference } from '../search/codeIndex.js';
 import { checkEdit, takeBaseline, type Baseline } from '../search/editCheck.js';
@@ -7,7 +8,7 @@ import { findCommit, GitError, ignoredFiles, scanCommit } from '../search/gitBas
 import { findImpact, type Dependent } from '../search/impact.js';
 import { describeRoute, type RouteUse } from '../search/routeContext.js';
 import {
-  describeEndpointPlace, endpointLabel, factLabel, findDefinitions, functionName, handlerPlace, KINDS, lineStart, packageReferences, referencesTo,
+  describeEndpointPlace, dynamicMatchNote, endpointLabel, factLabel, findDefinitions, functionName, handlerPlace, KINDS, lineStart, packageReferences, referencesTo,
   SearchError, searchCode, traceApi, type Hit, type SearchOptions, type SymbolPlace,
 } from '../search/search.js';
 import { Translations } from '../search/translations.js';
@@ -25,6 +26,7 @@ const MAX_ENV_NAMES = 40;
 const MAX_SOURCE_LINE = 500;
 /** Longest answer of any tool. Agents cut or refuse much longer ones. */
 const MAX_ANSWER = 30_000;
+const MOCK_FILE = /(?:^|[/._-])mocks?(?:[/._-]|$)|(?:^|\/)tests?\//i;
 const IMPACT_LISTS = ['pages', 'layouts', 'api', 'components', 'other', 'tests'] as const;
 
 const limit = { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: 'How many results to return. Default 20.' };
@@ -294,10 +296,12 @@ function checkArguments(name: string, args: Record<string, unknown>): void {
 
 async function search(index: CodeIndex, translations: Translations, args: SearchOptions): Promise<string> {
   const { hits, total, counts, note } = await searchCode(index, translations, args);
-  if (!total) return 'No matches. Try fewer words, another kind, or fewer filters.';
+  const routeWarning = args.route ? dynamicMatchNote(index, args.route) : undefined;
+  if (!total) return `No matches. Try fewer words, another kind, or fewer filters.${routeWarning ? `\n${routeWarning}` : ''}`;
   const summary = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([kind, count]) => `${count} ${kind}`).join(', ');
   return [
     `${total} ${total === 1 ? 'match' : 'matches'} (${summary})${pageNote(hits.length, total, args.offset)}`,
+    ...(routeWarning ? [routeWarning] : []),
     ...(note ? [note] : []),
     '',
     ...hits.map((hit) => printHit(index, hit)),
@@ -307,6 +311,12 @@ async function search(index: CodeIndex, translations: Translations, args: Search
 function references(index: CodeIndex, args: ReferenceArguments): string {
   const places = findDefinitions(index, args.name, args.file);
   if (!places.length) return packageUses(index, args);
+  // A mock in a test or a key of an object is rarely what is meant when files import the name from a package.
+  const minor = places.every(({ file, definition }) => !definition.topLevel || TEST_FILE.test(file.appPath) || MOCK_FILE.test(file.appPath));
+  if (minor && !args.file && packageReferences(index, args.name).size) {
+    const files = [...new Set(places.map(({ file }) => file.path))];
+    return `${packageUses(index, args)}\n\nThe name is also declared in tests, mocks or inside other code: ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more files` : ''}. Pass file to list the uses of one.`;
+  }
   if (places.length > 1) {
     const rows = places.slice(0, 15).map((place) => {
       const count = referencesTo(index, place).filter(({ token }) => token.role !== 'import').length;
@@ -360,7 +370,7 @@ function printReferences(heading: string, found: Reference[], args: Paging): str
 }
 
 function trace(index: CodeIndex, args: TraceArguments): string {
-  const { handlers, callers } = traceApi(index, args.url);
+  const { handlers, callers, elsewhere } = traceApi(index, args.url);
   const from = args.offset ?? 0;
   const page = callers.slice(from, from + (args.limit ?? 20));
   return [
@@ -375,6 +385,7 @@ function trace(index: CodeIndex, args: TraceArguments): string {
       const extra = missingMethod ? `\n    ! no ${site.method} handler at this path` : '';
       return `${printHit(index, hit)}${extra}`;
     }),
+    ...(elsewhere ? ['', `${count(elsewhere, 'more request')} ${elsewhere === 1 ? 'goes' : 'go'} to the same handler under another path. Pass the route itself, ${[...new Set(handlers.map((item) => item.path))].join(', ')}, to list all.`] : []),
   ].join('\n');
 }
 
@@ -388,6 +399,7 @@ function listNames(what: string, names: string[]): string[] {
 function routeContext(index: CodeIndex, { route }: { route: string }): string {
   const { main, around, own, shared } = describeRoute(index, route);
   const shownPath = (file: string) => index.byAppPath(file)?.path ?? file;
+  const warning = dynamicMatchNote(index, route);
   const lines = main.map((item) => {
     const data = item.dataFetching;
     const isPage = item.kind === 'page';
@@ -403,6 +415,7 @@ function routeContext(index: CodeIndex, { route }: { route: string }): string {
     lines.push('', `${title}: ${rows.length}`, ...rows.slice(0, MAX_CONTEXT_ROWS));
     if (rows.length > MAX_CONTEXT_ROWS) lines.push(`${rows.length - MAX_CONTEXT_ROWS} more. ${more}`);
   };
+  if (warning) lines.unshift(warning, '');
   const filter = main[0]!.path;
   section('Files around it, outermost first', around.map((item) => `${shownPath(item.file)}  ${item.kind}`), '');
   const requestsIn = (use: RouteUse) => use.facts.filter(({ site }) => site.kind === 'fetch' && !site.forwards);

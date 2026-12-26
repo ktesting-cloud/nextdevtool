@@ -104,6 +104,8 @@ async function runMcp(directory: string, app: string | undefined, version: strin
     input: process.stdin,
     output: process.stdout,
   });
+  // Every call is answered, so a first scan that is still running has no reader. The callback waits for the last answer.
+  process.stdout.write('', () => process.exit());
 }
 
 async function main() {

@@ -168,6 +168,8 @@ const VALUE_TS = new Set(['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullE
 const TEXT_ATTRIBUTE = /^(?:placeholder|title|label|alt|description|heading|subtitle|text|tooltip|message|content|aria-(?:label|description|placeholder)|\w*(?:Label|Title|Text|Description|Message|Placeholder))$/;
 /** Object keys that usually hold screen text, as in `{ title: 'Billing' }`. */
 const TEXT_PROPERTY = /^(?:title|label|description|heading|subtitle|tooltip|placeholder|message|text)$/;
+/** Hooks of React Query and of the clients built on it, such as tRPC. */
+const QUERY_HOOK = /^use\w*(?:Query|Queries|Mutation)$/;
 const TEXT_CALL = /^(?:toast|alert|confirm)(?:\.\w+)?$/;
 
 function isNode(value: unknown): value is AstNode {
@@ -703,6 +705,11 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
     const sites = factsAt.get(node.start);
     if (sites && (node.type === 'CallExpression' || node.type === 'NewExpression' || node.type === 'MemberExpression' || FUNCTIONS.has(node.type) || node.type === 'VariableDeclarator' || node.type === 'Property')) {
       for (const site of sites) {
+        if (site.kind === 'fetch' && node.type === 'CallExpression' && !site.url && QUERY_HOOK.test(site.name)) {
+          // `trpc.user.list.useQuery()` has no URL. The path to the hook says what it asks for.
+          const called = dottedName(child(node, 'callee'));
+          if (called?.endsWith(`.${site.name}`)) site.name = called;
+        }
         if (at.scope && !site.scope) site.scope = at.scope;
         // In `fetch(a).then(b)` both calls start at the same place. Only the inner one is the request.
         const chained = unwrap(child(unwrap(child(node, 'callee')), 'object'))?.type === 'CallExpression';

@@ -3,9 +3,9 @@ import { TEST_FILE } from '../analyzer/clientModules.js';
 import type { ApiEndpointInfo, RouteInfo } from '../types.js';
 import type { CodeIndex, IndexedFile, Origin, Reference } from './codeIndex.js';
 import { UNNAMED_DEFAULT, type CodeScope, type Definition, type FactKind, type FactSite } from './fileIndex.js';
-import { pathFilter, readQuery, scoreFuzzy, scoreName, scoreText, type TextQuery } from './matching.js';
+import { editDistance, pathFilter, readQuery, scoreFuzzy, scoreName, scoreText, type TextQuery } from './matching.js';
 import type { Translations } from './translations.js';
-import { fitPath, fitRoute, readRequestPath, readRoutePattern, sameRoute, type RequestPath } from './urls.js';
+import { canReach, fitPath, fitRoute, readRequestPath, readRoutePattern, sameRoute, type RequestPath } from './urls.js';
 
 export const KINDS = ['definition', 'component', 'usage', 'type', 'import', 'text', 'string', 'comment',
   'hook', 'fetch', 'handler', 'route', 'env', 'cache', 'code'] as const;
@@ -292,6 +292,19 @@ export function routeFiles(index: CodeIndex, wanted: string): Set<RouteInfo> {
   return result;
 }
 
+/** Says so when a path is no route of its own and only fills in a parameter, which a mistyped path does too. */
+export function dynamicMatchNote(index: CodeIndex, wanted: string): string | undefined {
+  const main = [...routeFiles(index, wanted)].filter((route) => route.kind === 'page' || route.kind === 'route' || route.kind === 'api');
+  const pattern = readRoutePattern(wanted);
+  if (!main.length || main.some((route) => sameRoute(readRoutePattern(route.path), pattern))) return undefined;
+  const text = `/${pattern.join('/')}`;
+  const near = [...new Set(index.snapshot.routes.filter((route) => route.kind === 'page' || route.kind === 'route' || route.kind === 'api').map((route) => route.path))]
+    .map((route) => ({ route, distance: editDistance(text.toLowerCase(), route.toLowerCase()) }))
+    .filter((item) => item.distance <= Math.max(1, Math.min(3, Math.floor(text.length / 4))))
+    .sort((a, b) => a.distance - b.distance).slice(0, 5);
+  return `! No route is written as ${text}. It only matches ${[...new Set(main.map((route) => route.path))].join(', ')} through a parameter.${near.length ? ` Did you mean ${near.map((item) => item.route).join(', ')}?` : ''}`;
+}
+
 /** 0 when a URL does not fall under the wanted path. */
 function urlFilter(index: CodeIndex, wanted: string): UrlTest {
   const basePath = index.snapshot.nextConfig?.basePath;
@@ -423,6 +436,8 @@ export function describeEndpointPlace(index: CodeIndex, endpoint: ApiEndpointInf
 export interface ApiTrace {
   handlers: ApiEndpointInfo[];
   callers: { hit: Hit; site: FactSite; missingMethod: boolean }[];
+  /** Requests to the same handlers under a path other than the one asked for. */
+  elsewhere: number;
 }
 
 /** Handlers at an API path, and every request in the app that reaches them. */
@@ -436,11 +451,16 @@ export function traceApi(index: CodeIndex, url: string): ApiTrace {
   const paths = new Set(handlers.map((item) => item.path));
   const fits = handlers.length ? undefined : urlFilter(index, url);
   const callers: ApiTrace['callers'] = [];
+  let elsewhere = 0;
   for (const file of index.files.values()) {
     for (const site of file.facts) {
       if (site.kind !== 'fetch' || !site.url) continue;
       const reached = handlersFor(index, readRequestPath(site.url, basePath));
       if (fits ? !fits(site.url) : !reached.some((item) => paths.has(item.path))) continue;
+      if (!fits && !canReach(pattern, readRequestPath(site.url, basePath)!.segments)) {
+        elsewhere += 1;
+        continue;
+      }
       const missingMethod = Boolean(site.method) && handlers.length > 0 &&
         handlers.every((item) => item.methods.length > 0 && !item.methods.some((method) => method === site.method));
       callers.push({
@@ -450,7 +470,7 @@ export function traceApi(index: CodeIndex, url: string): ApiTrace {
     }
   }
   callers.sort((a, b) => compareHits(a.hit, b.hit));
-  return { handlers, callers };
+  return { handlers, callers, elsewhere };
 }
 
 export interface SymbolPlace {

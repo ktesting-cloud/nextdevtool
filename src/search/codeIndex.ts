@@ -46,6 +46,8 @@ export class CodeIndex {
   private routeMap: Map<string, RouteInfo[]> | undefined;
   private known = new Set<string>();
   private pending: Promise<void> = Promise.resolve();
+  /** An update that has not started yet, which sees every change made before now. */
+  private waiting: Promise<void> | undefined;
   private current: ProjectSnapshot | undefined;
 
   readonly workspaceRoot: string;
@@ -82,9 +84,14 @@ export class CodeIndex {
     return this.filesByPath;
   }
 
-  /** Bring the index up to date with the disk. Calls that overlap run one after the other. */
+  /** Bring the index up to date with the disk. Calls that arrive during an update share the next one. */
   refresh(): Promise<void> {
-    const next = this.pending.then(() => this.update());
+    if (this.waiting) return this.waiting;
+    const next = this.pending.then(() => {
+      this.waiting = undefined;
+      return this.update();
+    });
+    this.waiting = next;
     this.pending = next.catch(() => undefined);
     return next;
   }

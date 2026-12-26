@@ -34,6 +34,7 @@ const OPEN_ENV = /^(?:NEXT_PUBLIC_.*|NODE_ENV|NEXT_RUNTIME|CI|PORT|TZ|VERCEL|VER
 const SECRET_NAME = /SECRET|PASSWORD|PRIVATE_KEY|SERVICE_ROLE/;
 /** The value itself follows, so it is not tested, compared or passed to a function. */
 const VALUE_BEFORE = /(?:[{:?]|\?\?|\|\|)\s*$/;
+const API_FILE = /(?:^|\/)(?:route\.[cm]?[jt]sx?$|pages\/api\/)/;
 const TEST_AFTER = /^!?\s*(?:[=!]==?|&&|\?(?!\?)|\)|\.)/;
 
 export function takeBaseline(index: CodeIndex): Baseline {
@@ -86,10 +87,16 @@ export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<
     else if (old !== source) result.changed.push(file);
   }
   for (const file of before.sources.keys()) if (!now.sources.has(file)) result.removed.push(file);
+  // A file that does not parse seems to export and call nothing, so what it makes of its routes is unknown.
+  const broken = [...index.files.values()].filter((file) => file.syntaxError);
+  const unsure = new Set(broken.flatMap((file) => index.routesOf(file.absolutePath)));
+  const unread = (place: string) => broken.some((file) => place.startsWith(`${file.path}:`));
+  const handlersUnknown = broken.some((file) => API_FILE.test(file.appPath));
   const shown = (route: RouteInfo) => index.byAppPath(route.file)?.path ?? route.file;
 
   for (const [key, problem] of now.problems) {
     if (before.problems.has(key)) result.older += 1;
+    else if (handlersUnknown && key.includes('\0request ')) continue;
     else result.warnings.push(problem);
   }
   for (const [url, routes] of before.pages) {
@@ -102,7 +109,7 @@ export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<
       const old = routes.find((item) => item.file === route.file) ?? (routes.length === 1 && current.length === 1 ? routes[0] : undefined);
       const from = old?.dataFetching?.renderMode;
       const to = route.dataFetching?.renderMode;
-      if (!from || !to || from === to) continue;
+      if (!from || !to || from === to || unsure.has(route)) continue;
       const reason = route.dataFetching?.reason ?? route.dataFetching?.sources.filter((source) => !old?.dataFetching?.sources.includes(source)).join(', ');
       const cached = (mode: string) => mode === 'static' || mode === 'isr';
       if (cached(from) && !cached(to)) {
@@ -112,6 +119,7 @@ export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<
   }
   for (const [url, { place, methods }] of before.handlers) {
     const current = now.handlers.get(url);
+    if (unread(current?.place ?? place)) continue;
     if (!current) {
       // Another route such as /api/tags/[id] may answer these requests now, which is rarely what they need.
       const callers = [...now.requests].filter(([key]) => before.requests.get(key)?.paths.includes(url)).map(([, request]) => request.place);
@@ -127,7 +135,7 @@ export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<
   for (const url of now.handlers.keys()) if (!before.handlers.has(url)) result.notes.push(`new API route ${url}`);
   for (const [file, side] of now.sides) {
     const old = before.sides.get(file);
-    if (old && old !== side) result.notes.push(`${file} now runs ${side === 'client' ? 'in the browser' : 'on the server'}`);
+    if (old && old !== side && (!broken.length || result.changed.includes(file))) result.notes.push(`${file} now runs ${side === 'client' ? 'in the browser' : 'on the server'}`);
   }
   return result;
 }
