@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { RouteInfo } from '../types.js';
 import type { CodeIndex, IndexedFile } from './codeIndex.js';
 import { describeEndpointPlace, factLabel, functionName, handlerPlace, handlersFor } from './search.js';
@@ -5,7 +6,7 @@ import { readRequestPath } from './urls.js';
 
 /** What `checkEdit` compares later. It holds plain values, because the index changes in place. */
 export interface Baseline {
-  takenAt: number;
+  /** A hash of each file's source. */
   sources: Map<string, string>;
   sides: Map<string, IndexedFile['side']>;
   pages: Map<string, RouteInfo[]>;
@@ -59,17 +60,25 @@ export function takeBaseline(index: CodeIndex): Baseline {
     }
   }
   return {
-    takenAt: Date.now(),
-    sources: new Map(files.map((file) => [file.path, file.source])),
+    sources: new Map(files.map((file) => [file.path, hash(file.source)])),
     sides: new Map(files.map((file) => [file.path, file.side])),
     pages, handlers, requests,
     problems: new Map(files.flatMap((file) => findProblems(index, file))),
   };
 }
 
-/** Compare the project with an earlier state of it. */
-export function checkEdit(index: CodeIndex, before: Baseline): EditCheck {
+/** Git can store other line endings than the ones on disk. */
+function hash(source: string): string {
+  return createHash('sha1').update(source.replace(/\r\n/g, '\n')).digest('base64');
+}
+
+/** Compare the project with an earlier state of it. Files in `skip` are left out. */
+export function checkEdit(index: CodeIndex, before: Baseline, skip: ReadonlySet<string> = new Set()): EditCheck {
   const now = takeBaseline(index);
+  for (const file of skip) {
+    now.sources.delete(file);
+    for (const key of now.problems.keys()) if (key.startsWith(`${file}\0`)) now.problems.delete(key);
+  }
   const result: EditCheck = { changed: [], added: [], removed: [], warnings: [], notes: [], older: 0 };
   for (const [file, source] of now.sources) {
     const old = before.sources.get(file);

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { CodeTools, chooseDisplayRoot } from '../dist/mcp/codeTools.js';
+import { maskSecrets } from '../dist/mcp/secrets.js';
 import { fitRoute, readRequestPath } from '../dist/search/urls.js';
 
 async function write(root, file, content) {
@@ -355,7 +357,7 @@ test('check_edit warns about what an edit broke, and only that', async (t) => {
   await rm(path.join(root, 'app/old'), { recursive: true });
   await rm(path.join(root, 'app/api/tags/count'), { recursive: true });
 
-  const result = await call('check_edit', { reset: true });
+  const result = await call('check_edit', { checkpoint: true });
   assert.match(result, /Changed: .*app\/news\/page\.tsx/);
   assert.match(result, /Removed: .*app\/old\/page\.tsx/);
   assert.match(result, /app\/old\/page\.tsx {2}page \/old is gone/);
@@ -372,7 +374,73 @@ test('check_edit warns about what an edit broke, and only that', async (t) => {
   assert.match(result, /\d similar problems were there before/);
 
   assert.match(await call('check_edit'), /^No scanned source file differs/);
-  await assert.rejects(call('check_edit', { reset: 'yes' }), /must be true or false/);
+  await assert.rejects(call('check_edit', { checkpoint: 'yes' }), /must be true or false/);
+});
+
+test('check_edit compares with git, so earlier edits and a restart do not hide anything', async (t) => {
+  const { root, call } = await setup(t, {
+    '.gitignore': 'generated/\n',
+    'app/news/page.tsx': 'export default function NewsPage() { return <p>News</p>; }\n',
+    'components/legacy.tsx': "'use client';\nexport function Legacy() { return <p>{process.env.LEGACY_KEY}</p>; }",
+  });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, stdio: 'pipe' });
+  assert.match(await call('check_edit'), /because git has no commit to compare with here/);
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'first');
+  await write(root, 'app/news/page.tsx', "import { cookies } from 'next/headers';\nexport default async function NewsPage() { await cookies(); return <p>News</p>; }\n");
+  await write(root, 'generated/client.tsx', "'use client';\nexport function Made() { return <p>{process.env.MADE_KEY}</p>; }");
+  await write(root, 'components/fresh.tsx', 'export function Fresh() { return <p />; }');
+  const status = git('status', '--porcelain').toString();
+
+  // A server that starts now has never seen the page as it was.
+  const restarted = new CodeTools({ directory: root, displayRoot: root });
+  const result = await restarted.call('check_edit', {});
+  assert.match(result, /^Compared with the last commit \([0-9a-f]{7}\)\.\nChanged: app\/news\/page\.tsx\nAdded: components\/fresh\.tsx\n/);
+  assert.match(result, /page \/news was static and now renders on each request/);
+  assert.doesNotMatch(result, /MADE_KEY|generated/);
+  assert.equal(git('status', '--porcelain').toString(), status);
+
+  await restarted.call('check_edit', { checkpoint: true });
+  assert.match(await restarted.call('check_edit', {}), /^No scanned source file differs from the checkpoint/);
+  assert.match(await restarted.call('check_edit', { against: 'HEAD' }), /Warnings: 1\n/);
+  await assert.rejects(call('check_edit', { against: '--all' }), /Git finds no commit named "--all"/);
+});
+
+test('long answers can be paged and are capped', async (t) => {
+  const { call } = await setup(t, {
+    'lib/shared.ts': 'export const shared = () => 1;',
+    ...Object.fromEntries(Array.from({ length: 30 }, (_, at) => [`app/p${String(at).padStart(2, '0')}/page.tsx`, "import { shared } from '@/lib/shared';\nexport default function Page() { return <p>{shared()}</p>; }"])),
+    'lib/minified.ts': `export function packed() { return "${'ab '.repeat(5000)}"; }`,
+    'lib/long.ts': `export function long() {\n${Array.from({ length: 150 }, () => `  "${'x y '.repeat(120)}";`).join('\n')}\n}`,
+  });
+  assert.match(await call('change_impact', { name: 'shared' }), /5 more\. Pass list "pages" with offset 25\./);
+  const page = await call('change_impact', { name: 'shared', list: 'pages', offset: 25 });
+  assert.match(page, /Pages: 30\. Showing 26 to 30\n/);
+  assert.equal(page.match(/page\.tsx:2/g).length, 5);
+  await assert.rejects(call('change_impact', { name: 'shared', offset: 5 }), /Pass list together with/);
+  const packed = await call('read_symbol', { name: 'packed' });
+  assert.ok(packed.length < 700);
+  assert.match(packed, /… \d+ more characters/);
+  const long = await call('read_symbol', { name: 'long' });
+  assert.ok(long.length < 30_300);
+  assert.match(long, /The answer was cut at 30,000 of/);
+});
+
+test('credentials written in the source are masked, and ordinary code is not', async (t) => {
+  const key = ['sk', 'proj', 'a1B2c3D4e5F6g7H8i9J0'].join('-');
+  const { call } = await setup(t, { 'lib/ai.ts': `export function client() { return connect(process.env.AI_KEY ?? "${key}"); }` });
+  for (const result of [await call('read_symbol', { name: 'client' }), await call('search_code', { query: 'AI_KEY' }), await call('search_code', { query: 'sk-proj' })]) {
+    assert.doesNotMatch(result, /a1B2c3/);
+  }
+  assert.match(await call('read_symbol', { name: 'client' }), /process\.env\.AI_KEY \?\? "sk-proj-\[masked\]"/);
+
+  assert.equal(maskSecrets("process.env.DB_PASSWORD || 'hunter2hunter2'"), "process.env.DB_PASSWORD || '[masked]'");
+  assert.equal(maskSecrets('postgres://app:s3cretpw@db/main'), 'postgres://app:[masked]@db/main');
+  assert.equal(maskSecrets(`a\n-----BEGIN PRIVATE KEY-----\n${'Q'.repeat(64)}\n-----END PRIVATE KEY-----`), 'a\n-----BEGIN PRIVATE KEY-----\n[masked]\n-----END PRIVATE KEY-----');
+  for (const plain of ["tokenUrl: 'https://auth.example.com/oauth2/token'", "token: 'refresh_token_grant'", "apiKey = `${prefix}_v1_key_2`", "passwordPath: '/reset/v2/password'", 'const token = tokens[index1].value;', 'sk-loading-container']) {
+    assert.equal(maskSecrets(plain), plain);
+  }
 });
 
 test('request paths match routes in the order Next.js picks them', () => {

@@ -104,3 +104,19 @@ test('mcp takes --app in a workspace', async (t) => {
   const { result } = await request('tools/call', { name: 'search_code', arguments: { query: 'home', kind: 'definition' } });
   assert.match(result.content[0].text, /^1 match .*\n\napps\/web\/app\/page\.tsx:1/);
 });
+
+test('mcp at the root of a workspace lists the apps, and each call can pick one', async (t) => {
+  const files = { 'package.json': JSON.stringify({ workspaces: ['apps/*'] }) };
+  for (const name of ['web', 'admin']) {
+    files[`apps/${name}/package.json`] = JSON.stringify({ name: `@shop/${name}`, dependencies: { next: '16' } });
+    files[`apps/${name}/app/page.tsx`] = `export default function Home() { return <p>${name}</p>; }`;
+  }
+  const { request } = await start(t, files);
+  const call = async (args) => (await request('tools/call', { name: 'search_code', arguments: { query: 'home', kind: 'definition', ...args } })).result;
+  const without = await call({});
+  assert.equal(without.isError, true);
+  assert.match(without.content[0].text, /has 2 Next\.js apps\. Call the tool again with "app"[^]*apps\/admin \(@shop\/admin\)\n {2}apps\/web \(@shop\/web\)/);
+  assert.match((await call({ app: 'apps/web' })).content[0].text, /\n\napps\/web\/app\/page\.tsx:1/);
+  assert.match((await call({ app: '@shop/admin' })).content[0].text, /\n\napps\/admin\/app\/page\.tsx:1/);
+  assert.match((await call({ app: 'nope' })).content[0].text, /No single Next\.js app matches "nope"[^]*apps\/web/);
+});
