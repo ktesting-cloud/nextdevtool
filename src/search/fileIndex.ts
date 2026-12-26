@@ -128,6 +128,8 @@ export interface FileIndex {
   strings: Map<string, string>;
   /** Class name to the class it extends. */
   parents: Map<string, string>;
+  /** First error of a file that does not parse. */
+  syntaxError?: { message: string; start: number };
 }
 
 /** Local name of a default export that has no name of its own. */
@@ -694,6 +696,10 @@ export function indexFile(source: string, result: ParseResult, facts: SourceFact
 
   const walk = (node: AstNode | undefined, at: Position, parent?: AstNode): void => {
     if (!node) return;
+    if (node.type === 'MemberExpression' && at.scope) {
+      // An env read is placed at the variable's name.
+      for (const site of factsAt.get(child(node, 'property')?.start ?? -1) ?? []) if (site.kind === 'env') site.scope ??= at.scope;
+    }
     const sites = factsAt.get(node.start);
     if (sites && (node.type === 'CallExpression' || node.type === 'NewExpression' || node.type === 'MemberExpression' || FUNCTIONS.has(node.type) || node.type === 'VariableDeclarator' || node.type === 'Property')) {
       for (const site of sites) {

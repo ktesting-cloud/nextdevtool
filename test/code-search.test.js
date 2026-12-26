@@ -77,7 +77,7 @@ async function setup(t, extra = {}) {
   const tools = new CodeTools({ directory: root, displayRoot: root });
   /** Result lines that start with a file and line. */
   const places = (text) => text.split('\n').filter((line) => /^\S+:\d+ {2}/.test(line));
-  return { root, call: (name, args) => tools.call(name, args), places };
+  return { root, call: (name, args = {}) => tools.call(name, args), places };
 }
 
 test('search_code puts the definition first and labels every match by role', async (t) => {
@@ -294,6 +294,85 @@ test('route_context lists what a page uses, apart from its layouts', async (t) =
   assert.match(page, /Used only by the files around it\nComponents \(1\): Shell/);
   assert.match(await call('route_context', { route: '/api/users/[id]' }), /handler GET \/api\/users\/:id[^]*Env variables: 1\nAPI_SECRET/);
   await assert.rejects(call('route_context', { route: '/nope' }), /No route matches/);
+});
+
+test('change_impact follows uses to pages, layouts, API routes and tests', async (t) => {
+  const { call } = await setup(t, {
+    'lib/format.ts': 'export const money = (value) => value.toFixed(2);\nexport const lonely = () => 1;',
+    'lib/price.ts': "import { money } from './format';\nexport function price(item) { return money(item.cost); }\nexport const other = 1;",
+    'components/nav.tsx': "import { price } from '@/lib/price';\nexport function Nav() { return <nav>{price({ cost: 1 })}</nav>; }",
+    'app/shop/layout.tsx': "import { Nav } from '@/components/nav';\nexport default function ShopLayout({ children }) { return <><Nav />{children}</>; }",
+    'app/shop/page.tsx': 'export default function ShopPage() { return <p>Shop</p>; }',
+    'app/shop/view.tsx': "import { money } from '@/lib/format';\nexport default function View() { return <b>{money(2)}</b>; }",
+    'app/shop/again/page.tsx': "export { default } from '../view';",
+    'app/plain/page.tsx': "import { other } from '@/lib/price';\nexport default function PlainPage() { return <p>{other}</p>; }",
+    'app/api/total/route.ts': "import { money } from '@/lib/format';\nexport async function GET() { return Response.json(money(1)); }",
+    'components/total.tsx': "'use client';\nexport function Total() { fetch('/api/total'); return null; }",
+    'lib/format.test.ts': "import { money } from './format';\ntest('money', () => { money(1); });",
+  });
+  const result = await call('change_impact', { name: 'money' });
+  assert.match(result, /^function money is declared at lib\/format\.ts:1\.\nA change can affect 1 page, 1 layout, 1 API route, 2 components, 1 other declaration, 1 test file\. 1 more page sits below that layout\./);
+  assert.match(result, /Pages: 1\napp\/shop\/view\.tsx:2 {2}\/shop\/again\n/);
+  assert.match(result, /app\/shop\/layout\.tsx:2 {2}layout \/shop · 2 pages below it · through Nav > price\n/);
+  assert.match(result, /app\/api\/total\/route\.ts:2 {2}\/api\/total · requested from 1 place\n/);
+  assert.match(result, /components\/nav\.tsx:2 {2}Nav · through price\n/);
+  assert.match(result, /Tests: 1\nlib\/format\.test\.ts$/);
+  // This page imports the same file, but not the code that changes.
+  assert.doesNotMatch(result, /\/plain/);
+
+  assert.match(await call('change_impact', { file: 'lib/price.ts' }), /lib\/price\.ts declares price, other\.[^]*app\/plain\/page\.tsx:2 {2}\/plain/);
+  assert.match(await call('change_impact', { name: 'lonely' }), /Nothing else in the scanned files uses it/);
+  assert.match(await call('change_impact', { name: 'Card' }), /^component Card|declarations are named Card/);
+  assert.match(await call('change_impact', { name: 'User', file: 'lib/types.ts' }), /\/dashboard/);
+  await assert.rejects(call('change_impact', {}), /Pass a name, a file, or both/);
+  await assert.rejects(call('change_impact', { name: 'nope' }), /Nothing in the scanned files declares nope/);
+});
+
+test('check_edit warns about what an edit broke, and only that', async (t) => {
+  const { root, call } = await setup(t, {
+    'app/api/tags/count/route.ts': 'export async function GET() { return Response.json(1); }',
+    'app/api/tags/[id]/route.ts': 'export async function DELETE() { return Response.json(1); }',
+    'lib/tags.ts': "import useSWR from 'swr';\nexport const useTagCount = () => useSWR('/api/tags/count');",
+    'app/old/page.tsx': 'export default function OldPage() { return <p>Old</p>; }',
+    'app/news/page.tsx': 'export default function NewsPage() { return <p>News</p>; }',
+    'components/legacy.tsx': "'use client';\nexport function Legacy() { fetch('/api/missing'); return <p>{process.env.LEGACY_KEY}</p>; }",
+  });
+  assert.match(await call('check_edit'), /^No scanned source file differs/);
+
+  await write(root, 'app/news/page.tsx', [
+    "import { cookies } from 'next/headers';",
+    "import { Card } from '@/components';",
+    'export default async function NewsPage() {',
+    '  await cookies();',
+    "  const on = <Card user={process.env.FLAG_KEY === '1'} />;",
+    '  return <div>{on}<Card user={process.env.STRIPE_KEY} />{process.env.NEXT_PUBLIC_NAME}{process.env.MODE_KEY ? <i /> : null}</div>;',
+    '}',
+  ].join('\n'));
+  await write(root, 'components/shell.tsx', "'use client';\nexport function Shell({ children }) { return <div data-key={process.env.SHELL_KEY}>{children}</div>; }");
+  await write(root, 'app/api/users/route.ts', 'export async function GET() { return Response.json([]); }');
+  await write(root, 'components/broken.tsx', 'export function Broken() { return <p>; }');
+  await write(root, 'app/added/page.tsx', "export default function AddedPage() { return <p>{'new'}</p>; }");
+  await rm(path.join(root, 'app/old'), { recursive: true });
+  await rm(path.join(root, 'app/api/tags/count'), { recursive: true });
+
+  const result = await call('check_edit', { reset: true });
+  assert.match(result, /Changed: .*app\/news\/page\.tsx/);
+  assert.match(result, /Removed: .*app\/old\/page\.tsx/);
+  assert.match(result, /app\/old\/page\.tsx {2}page \/old is gone/);
+  assert.match(result, /app\/news\/page\.tsx {2}page \/news was static and now renders on each request/);
+  assert.match(result, /app\/news\/page\.tsx:6 {2}STRIPE_KEY is written into <Card>/);
+  assert.match(result, /components\/shell\.tsx:2 {2}SHELL_KEY is read in browser code/);
+  assert.match(result, /API route \/api\/users no longer handles POST/);
+  assert.match(result, /API route \/api\/tags\/count is gone\n {4}still requested from lib\/tags\.ts:2\n/);
+  assert.match(result, /components\/broken\.tsx:1 {2}syntax error/);
+  assert.match(result, /new page \/added, static/);
+  assert.match(result, /components\/shell\.tsx now runs in the browser/);
+  // Compared, tested or public values are fine, and older problems are only counted.
+  assert.doesNotMatch(result, /FLAG_KEY|MODE_KEY|NEXT_PUBLIC_NAME|LEGACY_KEY|\/api\/missing/);
+  assert.match(result, /\d similar problems were there before/);
+
+  assert.match(await call('check_edit'), /^No scanned source file differs/);
+  await assert.rejects(call('check_edit', { reset: 'yes' }), /must be true or false/);
 });
 
 test('request paths match routes in the order Next.js picks them', () => {

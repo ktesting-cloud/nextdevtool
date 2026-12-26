@@ -54,7 +54,10 @@ export class CodeIndex {
       evaluateConfig: false,
       onParse: (file, source, result, facts) => {
         try {
-          this.parsed.set(file, indexFile(source, result, facts, defaultExportName(file)));
+          const parsed = indexFile(source, result, facts, defaultExportName(file));
+          const error = result.errors[0];
+          if (error) parsed.syntaxError = { message: error.message, start: error.labels[0]?.start ?? 0 };
+          this.parsed.set(file, parsed);
         } catch (error) {
           // One file the search cannot read must not hide the rest of the project.
           this.parsed.delete(file);
